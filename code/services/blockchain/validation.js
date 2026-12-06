@@ -77,9 +77,12 @@ function getCertificateReference(certificateData) {
 function findMatchingClaim(claims, certificateReference) {
     const targetHash = hash(certificateReference);
 
+    // Match only on the digest inside the signed claim data. The claim's `uri`
+    // is not covered by the issuer signature, so anyone holding a claim key on
+    // the identity could rewrite it while keeping a valid (data, signature).
     return claims.find(claim => {
         const data = parseClaimData(claim.data);
-        return claim.uri === targetHash || data.certificateDigest === targetHash;
+        return data.certificateDigest === targetHash;
     });
 }
 

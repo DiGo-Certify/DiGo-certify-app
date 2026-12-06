@@ -24,7 +24,8 @@ describe('validateCertificate', () => {
     const identityAddress = '0x0000000000000000000000000000000000000002';
     const issuerAddress = '0x0000000000000000000000000000000000000003';
     const certificateReference = 'https://university.example/certificates/123';
-    const claimData = '0x7b226365727469666963617465446967657374223a226f6e2d636861696e227d';
+    const encodeClaimData = digest => ethers.hexlify(ethers.toUtf8Bytes(JSON.stringify({ certificateDigest: digest })));
+    const claimData = encodeClaimData(hash(certificateReference));
     const matchedClaim = {
         issuer: issuerAddress,
         topic: ethers.id(CLAIM_TOPICS_OBJ.CERTIFICATE),
@@ -60,7 +61,7 @@ describe('validateCertificate', () => {
     });
 
     it('rejects a digest mismatch without calling the verifier', async () => {
-        getUserClaims.mockResolvedValue([{ ...matchedClaim, uri: hash('different-reference') }]);
+        getUserClaims.mockResolvedValue([{ ...matchedClaim, data: encodeClaimData(hash('different-reference')) }]);
 
         const result = await validateCertificate(userAddress, certificateReference);
 
@@ -70,6 +71,34 @@ describe('validateCertificate', () => {
             onChainVerified: false,
         });
         expect(isCertifiedBy).not.toHaveBeenCalled();
+    });
+
+    it('rejects a substituted document whose digest appears only in the unsigned uri', async () => {
+        // Attack: keep the issuer's original signed data and signature, rewrite
+        // only `uri` to point at a forged document. The signature still verifies
+        // on-chain, so the client must not match the claim through `uri`.
+        const forgedReference = 'https://attacker.example/forged-certificate';
+        getUserClaims.mockResolvedValue([{ ...matchedClaim, uri: hash(forgedReference) }]);
+        isCertifiedBy.mockResolvedValue(true);
+
+        const result = await validateCertificate(userAddress, forgedReference);
+
+        expect(result.isValid).toBe(false);
+        expect(result.checks).toEqual({
+            digestMatch: false,
+            onChainVerified: false,
+        });
+        expect(isCertifiedBy).not.toHaveBeenCalled();
+    });
+
+    it('still accepts the original document after the uri has been tampered with', async () => {
+        getUserClaims.mockResolvedValue([{ ...matchedClaim, uri: hash('https://attacker.example/forged-certificate') }]);
+        isCertifiedBy.mockResolvedValue(true);
+
+        const result = await validateCertificate(userAddress, certificateReference);
+
+        expect(result.isValid).toBe(true);
+        expect(result.checks.digestMatch).toBe(true);
     });
 
     it('rejects the certificate when the on-chain verifier rejects the matched claim', async () => {
