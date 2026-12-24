@@ -1,10 +1,9 @@
 import { CLAIM_TOPICS_OBJ } from '../ethereum/scripts/claims/claimTopics';
 import { ethers } from 'ethers';
-import hash from '../ethereum/scripts/utils/encryption/hash';
+import { certificateDigest, parseCertificateInput } from '../ethereum/scripts/claims/certificateSet';
 import { BlockchainError } from '../errors/ErrorHandler';
-import { parseClaimData, formatCertificateClaim } from './claimFormat';
 import { getCertificateVerifier } from './contracts';
-import { getUserClaims, getUserIdentity } from './identities';
+import { getUserIdentity } from './identities';
 import { findInstitutionByIssuerAddress } from './institutions';
 
 const failedChecks = {
@@ -12,46 +11,59 @@ const failedChecks = {
     onChainVerified: false,
 };
 
-export async function validateCertificate(userAddress, certificateData) {
+/**
+ * Validate a presented certificate for a student.
+ *
+ * The client only computes the certificate's salted SHA-256 digest, from the
+ * certificate and its salt (carried in a link as "#digo-salt=0x...", or given
+ * separately for a file). CertificateVerifier.certifyingIssuer then decides
+ * on-chain, in one read-only call, whether a currently accredited institution's
+ * signed certificate set on the student's identity lists that digest.
+ *
+ * @param {string} userAddress  the student's wallet
+ * @param {string|object} certificateData  link (optionally with its salt) or file contents
+ * @param {string|null} salt  the salt, when not carried by the link
+ * @param {'link'|'file'} kind  'file' when certificateData is a file's base64
+ */
+export async function validateCertificate(userAddress, certificateData, salt = null, kind = 'link') {
     try {
-        const claims = await getUserClaims(userAddress, CLAIM_TOPICS_OBJ.CERTIFICATE);
-
-        if (!claims || claims.length === 0) {
-            return invalidResult('No certificates found for this address');
-        }
-
-        const certificateReference = getCertificateReference(certificateData);
-        if (!certificateReference) {
+        const { reference, salt: certificateSalt } = parseCertificateInput(
+            getCertificateReference(certificateData), salt
+        );
+        if (!reference) {
             return invalidResult('No certificate reference provided');
         }
-
-        const matchedClaim = findMatchingClaim(claims, certificateReference);
-        if (!matchedClaim) {
-            return {
-                ...invalidResult('Certificate digest does not match any on-chain claim'),
-                claims,
-            };
+        if (!certificateSalt) {
+            return invalidResult('The certificate salt is missing: use the link with its salt, or enter the salt');
         }
 
         const identity = await getUserIdentity(userAddress);
+        if (!identity) {
+            return invalidResult('No identity found for this address');
+        }
+
         const identityAddress = await identity.getAddress();
-        const institution = findInstitutionByIssuerAddress(matchedClaim.issuer);
-        const isValid = await getCertificateVerifier().isCertifiedBy(
+        const digest = certificateDigest(reference, certificateSalt, kind);
+        const issuerAddress = await getCertificateVerifier().certifyingIssuer(
             identityAddress,
             ethers.id(CLAIM_TOPICS_OBJ.CERTIFICATE),
-            matchedClaim.data
+            digest
         );
 
+        if (!issuerAddress || issuerAddress === ethers.ZeroAddress) {
+            return invalidResult('No accredited institution certifies this certificate for this identity');
+        }
+
         return {
-            isValid,
-            reason: isValid ? null : 'Certificate claim exists, but on-chain verification failed',
+            isValid: true,
+            reason: null,
+            // Both checks are decided together, on-chain, by certifyingIssuer.
             checks: {
                 digestMatch: true,
-                onChainVerified: isValid,
+                onChainVerified: true,
             },
-            issuer: formatIssuer(institution, matchedClaim.issuer),
-            claim: formatCertificateClaim(matchedClaim, 0),
-            claims,
+            issuer: formatIssuer(findInstitutionByIssuerAddress(issuerAddress), issuerAddress),
+            certificate: { reference, salt: certificateSalt, digest, kind },
         };
     } catch (error) {
         throw new BlockchainError(`Certificate validation failed: ${error.message}`);
@@ -72,18 +84,6 @@ function getCertificateReference(certificateData) {
     }
 
     return certificateData?.content || certificateData?.certificateLink || certificateData?.uri;
-}
-
-function findMatchingClaim(claims, certificateReference) {
-    const targetHash = hash(certificateReference);
-
-    // Match only on the digest inside the signed claim data. The claim's `uri`
-    // is not covered by the issuer signature, so anyone holding a claim key on
-    // the identity could rewrite it while keeping a valid (data, signature).
-    return claims.find(claim => {
-        const data = parseClaimData(claim.data);
-        return data.certificateDigest === targetHash;
-    });
 }
 
 function formatIssuer(institution, issuerAddress) {

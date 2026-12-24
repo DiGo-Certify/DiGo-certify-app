@@ -20,3 +20,7 @@ export {
 } from './institutions';
 
 export { validateCertificate } from './validation';
+
+export { listStoredCertificates, removeStoredCertificate, saveCertificate } from './certificateStore';
+
+export { exportSaltKeys, importSaltKeys, rotateSaltKey } from './saltKeys';

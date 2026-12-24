@@ -3,6 +3,7 @@
  *
  * Run from code/services/ethereum:
  *   REPS=10 STEP=5 npx hardhat run eval/sweeps.js
+ *   SWEEPS=set MAX_SET=20 npx hardhat run eval/sweeps.js   # one sweep only
  *
  * Each size checkpoint is sampled REPS times for the noisy (latency) metrics.
  * Outputs under eval/results/:
@@ -10,6 +11,9 @@
  *   sweep-issuers-summary.csv  — median/p95/min/max latency per registrySize
  *   sweep-claims.csv           — raw: one row per (claimsHeld, rep)
  *   sweep-claims-summary.csv   — median/p95/min/max read latency per claimsHeld
+ *   sweep-set.csv              — raw: one row per (certificates in the set, rep)
+ *   sweep-set-summary.csv      — rewrite gas, verification gas, and verification
+ *                                latency per certificate-set size
  *
  * Gas is deterministic (same state => same gas), so it is recorded once per size
  * and repeated across the rep rows for convenience; the distributions worth
@@ -35,11 +39,24 @@ const { deployFullTREXSuiteFixture } = require('../test/fixtures');
 const { deployIdentity } = require('../scripts/identities/deploy-identity');
 const { getClaimsByTopic } = require('../scripts/claims/getClaimsByTopic');
 const { CLAIM_TOPICS, CLAIM_TOPICS_OBJ } = require('../scripts/claims/claimTopics');
+const { decodeCertificateSet } = require('../scripts/claims/certificateSet');
+const { deployClaimIssuer } = require('../scripts/claimIssuer/deploy-claim-issuer');
+const { addKeyToIdentity } = require('../scripts/claimIssuer/addKeyToIdentity');
+const {
+    CERTIFICATE_TOPIC,
+    certificateEntry,
+    certificateEntries,
+    setData,
+    signSet,
+    sendCertificateSet,
+} = require('./lib/certificates');
 
 const REGISTRY_CAP = 49; // TrustedIssuersRegistry allows strictly < 50
 const MAX_ISSUERS = Math.min(Number(process.env.MAX_ISSUERS ?? REGISTRY_CAP), REGISTRY_CAP);
 const MAX_CLAIMS = Number(process.env.MAX_CLAIMS ?? 30);
 const STEP = Number(process.env.STEP ?? 5);
+const MAX_SET = Number(process.env.MAX_SET ?? 20);
+const SET_STEP = Number(process.env.SET_STEP ?? 1);
 const REPS = Number(process.env.REPS ?? 10);
 const OUT_DIR = path.join(__dirname, 'results');
 
@@ -155,17 +172,9 @@ async function sweepClaims() {
         while (held < n) {
             const { issuer, signer } = await newIssuer();
             const issuerAddr = await issuer.getAddress();
-            const data = ethers.toUtf8Bytes(`certificate-claim-${held}`);
-            const signature = await signer.signMessage(
-                ethers.getBytes(
-                    ethers.keccak256(
-                        ethers.AbiCoder.defaultAbiCoder().encode(
-                            ['address', 'uint256', 'bytes'],
-                            [await identity.getAddress(), topic, data]
-                        )
-                    )
-                )
-            );
+            // Each institution's claim is a certificate set holding one certificate.
+            const data = setData([certificateEntry(`sweep-${held}`)]);
+            const signature = await signSet(signer, await identity.getAddress(), data);
             const tx = await identity
                 .connect(studentWallet)
                 .addClaim(topic, 1, issuerAddr, signature, data, '');
@@ -177,7 +186,8 @@ async function sweepClaims() {
         const msSamples = [];
         for (let rep = 0; rep < REPS; rep++) {
             const t0 = performance.now();
-            await getClaimsByTopic(identity, topicName);
+            const claims = await getClaimsByTopic(identity, topicName);
+            claims.flatMap(c => decodeCertificateSet(c.data)); // as the client displays them
             const ms = performance.now() - t0;
             msSamples.push(ms);
             raw([new Date().toISOString(), network.name, n, rep, lastAddGas.toString(), fx(ms)]);
@@ -192,13 +202,73 @@ async function sweepClaims() {
     console.log('[✓] sweep-claims');
 }
 
+/* ---- Sweep 3: certificates per institution and student ---------------------
+ * An institution keeps all certificates it issued to a student in ONE signed
+ * certificate set. Issuing the k-th certificate rewrites the set with k digests,
+ * so its gas grows with k, and on-chain verification scans the digest list.
+ * One accredited ClaimIssuer and one student identity; for each set size we
+ * record the gas of the rewrite that produced it, the execution gas of
+ * CertificateVerifier.certifyingIssuer for the LAST digest (a full scan of the
+ * list), and the verification read latency.
+ */
+async function sweepSet() {
+    const raw = writer('sweep-set.csv', 'iso,network,certificates,rep,setBytes,writeGas,verifyGas,verifyMs');
+    const sum = writer(
+        'sweep-set-summary.csv',
+        'network,certificates,reps,setBytes,writeGas,verifyGas,verifyMs_med,verifyMs_p95,verifyMs_min,verifyMs_max'
+    );
+    const { deployerWallet, identityFactory, trustedIssuersRegistry } = await deployFullTREXSuiteFixture();
+    const [studentWallet, , issuerWallet] = await ethers.getSigners();
+
+    const { claimIssuerContract } = await deployClaimIssuer(trustedIssuersRegistry, issuerWallet, deployerWallet);
+    const identity = await deployIdentity(identityFactory, studentWallet.address, 'sweep-set', deployerWallet);
+    await addKeyToIdentity(identity, studentWallet, issuerWallet, 3, 1);
+    const verifier = await ethers.deployContract(
+        'CertificateVerifier', [await trustedIssuersRegistry.getAddress()], deployerWallet
+    );
+    const subject = await identity.getAddress();
+    const topicId = BigInt(CERTIFICATE_TOPIC);
+
+    const all = certificateEntries('sweep-set', MAX_SET);
+    for (let k = 1; k <= MAX_SET; k++) {
+        // Issue the k-th certificate: rewrite the set with k entries.
+        const entries = all.slice(0, k);
+        const { tx, data } = await sendCertificateSet(identity, claimIssuerContract, issuerWallet, entries);
+        const writeGas = (await tx.wait()).gasUsed;
+        if (k % SET_STEP !== 0 && k !== 1) continue;
+
+        const last = entries[k - 1].digest;
+        const verifyGas = await verifier.certifyingIssuer.estimateGas(subject, topicId, last);
+        const msSamples = [];
+        for (let rep = 0; rep < REPS; rep++) {
+            const t0 = performance.now();
+            const issuer = await verifier.certifyingIssuer(subject, topicId, last);
+            const ms = performance.now() - t0;
+            if (issuer === ethers.ZeroAddress) throw new Error(`sweep-set: digest ${k} not certified`);
+            msSamples.push(ms);
+            raw([new Date().toISOString(), network.name, k, rep, data.length,
+                writeGas.toString(), verifyGas.toString(), fx(ms)]);
+        }
+        sum([
+            network.name, k, REPS, data.length, writeGas.toString(), verifyGas.toString(),
+            fx(median(msSamples)), fx(pct(msSamples, 95)),
+            fx(Math.min(...msSamples)), fx(Math.max(...msSamples)),
+        ]);
+        console.log(`[i] certificates=${k} bytes=${data.length} writeGas=${writeGas} verifyGas=${verifyGas} verifyMs med=${fx(median(msSamples))}`);
+    }
+    console.log('[✓] sweep-set');
+}
+
 async function main() {
     console.log(
-        `network=${network.name} reps=${REPS} maxIssuers=${MAX_ISSUERS} maxClaims=${MAX_CLAIMS} step=${STEP}`
+        `network=${network.name} reps=${REPS} maxIssuers=${MAX_ISSUERS} maxClaims=${MAX_CLAIMS} step=${STEP} ` +
+        `maxSet=${MAX_SET} setStep=${SET_STEP}`
     );
-    await sweepIssuers();
-    await sweepClaims();
-    console.log('\nDone. Summarise the *-summary.csv files into fig:eval-scale-issuers / fig:eval-scale-claims.');
+    const only = process.env.SWEEPS ? process.env.SWEEPS.split(',') : ['issuers', 'claims', 'set'];
+    if (only.includes('issuers')) await sweepIssuers();
+    if (only.includes('claims')) await sweepClaims();
+    if (only.includes('set')) await sweepSet();
+    console.log('\nDone. Summarise the *-summary.csv files into fig:eval-scale-issuers / fig:eval-scale-claims / the set-size figure.');
 }
 
 main().catch(err => {

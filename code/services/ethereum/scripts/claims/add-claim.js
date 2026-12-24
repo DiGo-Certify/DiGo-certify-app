@@ -12,7 +12,8 @@ const hash = require('../utils/encryption/hash');
  * @param {*} claimIssuerContract Claim issuer contract that will sign and add the claim to the identity
  * @param {*} claimIssuerWallet Wallet of the claim issuer
  * @param {*} claimTopic Topic of the claim to be added
- * @param {*} claimData Data of the claim to be added (e.g. institution name, student ID, etc.)
+ * @param {*} claimData Data of the claim to be added: a string (stored as UTF-8)
+ *                      or raw bytes (a Uint8Array, or 0x-hex wrapped via ethers.getBytes)
  * @param {*} claimScheme Scheme of the claim to be added (e.g. 1-ECDSA, 2-RSA, etc.)
  * @param {*} uri [Optional] URI where the claim data can be found (e.g. IPFS hash, HTTPS link, etc.)
  * @param {*} key [Optional] Key to encrypt the claim data (in case of sending sensitive data to be seen for the requester only)
@@ -39,7 +40,7 @@ async function addClaim(
         } else {
             // Create the claim (see https://github.com/ethereum/EIPs/issues/735)
             const claim = {
-                data: ethers.toUtf8Bytes(claimData),
+                data: claimData instanceof Uint8Array ? claimData : ethers.toUtf8Bytes(claimData),
                 issuer: await claimIssuerContract.getAddress(),
                 topic: ethers.id(claimTopic),
                 scheme: claimScheme,

@@ -17,21 +17,35 @@
  *          utilisation (the empirical counterpart of the analytical ceiling
  *          blockGasLimit / gasPerOp / blockPeriod).
  *
- * Workloads (WORKLOAD env):
- *   addClaim (default) certificate issuance/update: the application write path
- *                      (issuer signs a CERTIFICATE claim and writes it to a
- *                      subject identity). All txs are signed by the issuer key,
- *                      so they share one nonce sequence (pipelined, not awaited).
- *   transfer           0-value self-transfers spread across all funded signers:
- *                      a chain-level ceiling independent of the application.
+ * Workloads (WORKLOAD env). The certificate workloads write the institution's
+ * certificate-set claim exactly as the app does (eval/lib/certificates.js):
+ *   issue       FIRST certificate: every tx writes a new claim (a set of one) to a
+ *               distinct, fresh student identity.
+ *   issue-next  FURTHER certificate: every tx adds a second certificate to a
+ *               distinct identity that already holds one from that institution
+ *               (rewrite of the set, 1 -> 2).
+ *   update      CORRECTION: every tx rewrites an institution's set on its one
+ *               subject with a new certificate of the same size (one per issuer;
+ *               the signature revocation that follows a correction is a separate
+ *               tx, measured in measure.js, not here). `addClaim` is an alias,
+ *               for the workload of earlier runs.
+ *   transfer    0-value self-transfers spread across all funded signers:
+ *               a chain-level ceiling independent of the application.
  *
  * Env knobs:
- *   WORKLOAD=addClaim|transfer   TARGET=300   MAX_INFLIGHT=64
- *   LAT_REPS=20   N_ISSUERS=8   GAS_LIMIT_OP=600000
+ *   WORKLOAD=issue|issue-next|update|transfer   TARGET=300   MAX_INFLIGHT=64
+ *   LAT_REPS=20   N_ISSUERS=8   GAS_LIMIT_OP=900000
  *
- * N_ISSUERS parallel institutions (addClaim) each sign from their own account, so
+ * N_ISSUERS parallel institutions each sign from their own account, so
  * throughput is bounded by block gas, not by one client's nonce sequence. Raise
  * MAX_INFLIGHT above the per-block gas capacity to actually saturate blocks.
+ *
+ * For issue / issue-next the student identities are created in bulk before the
+ * measurement (createIdentityWithManagementKeys, pipelined): each is owned by a
+ * fresh random wallet and lists its institution's signing key as a management
+ * key, which also passes onlyClaimKey. This stands in for the app's per-student
+ * addKey(CLAIM) authorisation so that thousands of identities need no funded
+ * owner; the measured addClaim path is the same.
  *
  * Appends one summary row per experiment to eval/results/throughput.csv and, for
  * E-TPS, one row per tx to eval/results/throughput-txs.csv (submit/mined times).
@@ -46,9 +60,13 @@ const { deployFullTREXSuiteFixture } = require('../test/fixtures');
 const { deployIdentity } = require('../scripts/identities/deploy-identity');
 const { deployClaimIssuer } = require('../scripts/claimIssuer/deploy-claim-issuer');
 const { addKeyToIdentity } = require('../scripts/claimIssuer/addKeyToIdentity');
-const { CLAIM_TOPICS_OBJ } = require('../scripts/claims/claimTopics');
+const {
+    contracts: { Identity },
+} = require('@onchain-id/solidity');
+const { certificateEntry, sendCertificateSet } = require('./lib/certificates');
 
-const WORKLOAD = process.env.WORKLOAD ?? 'addClaim';
+const WORKLOAD = (process.env.WORKLOAD ?? 'update') === 'addClaim' ? 'update' : (process.env.WORKLOAD ?? 'update');
+const CERT_WORKLOADS = ['issue', 'issue-next', 'update'];
 const TARGET = Number(process.env.TARGET ?? 300);
 const MAX_INFLIGHT = Number(process.env.MAX_INFLIGHT ?? 64);
 const LAT_REPS = Number(process.env.LAT_REPS ?? 20);
@@ -56,7 +74,8 @@ const LAT_REPS = Number(process.env.LAT_REPS ?? 20);
 // its own signing account and subject, so issuance is not serialised on one nonce
 // and blocks can fill to the gas ceiling (the true consortium capacity).
 const N_ISSUERS = Number(process.env.N_ISSUERS ?? 8);
-const GAS_LIMIT_OP = Number(process.env.GAS_LIMIT_OP ?? 600000);
+const GAS_LIMIT_OP = Number(process.env.GAS_LIMIT_OP ?? 900000);
+const GAS_LIMIT_IDENTITY = Number(process.env.GAS_LIMIT_IDENTITY ?? 1500000);
 
 const OUT_DIR = path.join(__dirname, 'results');
 const CSV = path.join(OUT_DIR, 'throughput.csv');
@@ -94,33 +113,19 @@ function keyHash(address) {
     );
 }
 
-/**
- * Build (and send) an addClaim tx for a subject identity with an explicit nonce
- * so many can be pipelined from the single issuer wallet. Mirrors the signing in
- * scripts/claims/add-claim.js. Returns the pending tx.
- */
-async function sendAddClaim(subjectIdentity, issuerContract, issuerWallet, topicStr, data, nonce) {
-    const issuer = await issuerContract.getAddress();
-    const identity = await subjectIdentity.getAddress();
-    const topic = ethers.id(topicStr);
-    const dataBytes = ethers.toUtf8Bytes(data);
-    const signature = await issuerWallet.signMessage(
-        ethers.getBytes(
-            ethers.keccak256(
-                ethers.AbiCoder.defaultAbiCoder().encode(
-                    ['address', 'uint256', 'bytes'],
-                    [identity, topic, dataBytes]
-                )
-            )
-        )
+// Fully specified tx fields: an explicit gasLimit avoids estimation, and on the
+// free-gas consortium gasPrice 0 avoids fee RPCs. The in-process / local Hardhat
+// network has a base fee, so it keeps the default fee fields (trial runs).
+function txFields(gasLimit) {
+    return network.name === 'besu' ? { gasLimit, gasPrice: 0 } : { gasLimit };
+}
+
+/** Send one certificate-set write with an explicit nonce (pipelined). */
+async function sendSet(subject, issuerContract, issuerWallet, entries, nonce) {
+    const { tx } = await sendCertificateSet(
+        subject, issuerContract, issuerWallet, entries, { nonce, ...txFields(GAS_LIMIT_OP) }
     );
-    return subjectIdentity
-        .connect(issuerWallet)
-        .addClaim(topic, 1, issuer, signature, dataBytes, '', {
-            nonce,
-            gasLimit: GAS_LIMIT_OP,
-            gasPrice: 0, // free-gas chain; fully-specified tx avoids estimate/fee RPCs
-        });
+    return tx;
 }
 
 /**
@@ -130,7 +135,7 @@ async function sendAddClaim(subjectIdentity, issuerContract, issuerWallet, topic
  * Returns { records, t0 } where each record is {i, submitMs, minedMs, latencyMs,
  * block, gasUsed, ok}. Times are ms relative to t0 (first submit).
  */
-async function stream(makeAndSend) {
+async function stream(makeAndSend, count = TARGET) {
     const records = [];
     let submitted = 0;
     const inflight = new Set();
@@ -156,8 +161,8 @@ async function stream(makeAndSend) {
         inflight.add(p);
     };
 
-    while (submitted < TARGET || inflight.size) {
-        while (submitted < TARGET && inflight.size < MAX_INFLIGHT) launch(submitted++);
+    while (submitted < count || inflight.size) {
+        while (submitted < count && inflight.size < MAX_INFLIGHT) launch(submitted++);
         if (inflight.size) await Promise.race(inflight);
     }
     return { records, t0 };
@@ -291,66 +296,125 @@ async function main() {
         main._latProvider = wallets[0].provider;
         main._latAddress = wallets[0].address;
         sendOne = n => wallets[0].sendTransaction({ to: wallets[0].address, value: 0, nonce: n, gasLimit: 21000, gasPrice: 0 });
-    } else if (WORKLOAD === 'addClaim') {
-        // Full suite + N independent trusted ClaimIssuers ("institutions"). Each
-        // issuer j has its own signing account (signers[2+j]), its own subject
-        // identity (owned by signers[2+N+j]) on which it holds a CLAIM key, and
-        // writes CERTIFICATE claims to it. Because the N issuers sign from N
-        // distinct accounts, issuance is NOT serialised on a single nonce -> the
-        // aggregate submission can fill blocks to the gas ceiling, so E-TPS
-        // measures the consortium's capacity rather than one client's send rate.
+    } else if (CERT_WORKLOADS.includes(WORKLOAD)) {
+        // Full suite + N independent trusted ClaimIssuers ("institutions"), each
+        // signing from its own account (signers[2+j]), so issuance is NOT
+        // serialised on a single nonce -> the aggregate submission can fill blocks
+        // to the gas ceiling, and E-TPS measures the consortium's capacity rather
+        // than one client's send rate.
         console.log('[*] deploying TREX suite on the consortium ...');
         const suite = await deployFullTREXSuiteFixture();
         const { deployerWallet, identityFactory, trustedIssuersRegistry } = suite;
 
-        const topicStr = CLAIM_TOPICS_OBJ.CERTIFICATE;
-        // Reserve signers 0 (deployer) and 1 (agent). Each issuer needs a signing
-        // account and a distinct subject-owner account -> 2 signers per issuer.
-        const N = Math.max(1, Math.min(N_ISSUERS, Math.floor((signers.length - 2) / 2)));
+        // Reserve signers 0 (deployer) and 1 (agent). `update` also needs a
+        // distinct subject-owner account per issuer -> 2 signers per issuer.
+        const perIssuer = WORKLOAD === 'update' ? 2 : 1;
+        const N = Math.max(1, Math.min(N_ISSUERS, Math.floor((signers.length - 2) / perIssuer)));
         if (N < N_ISSUERS) {
-            console.warn(`[!] N_ISSUERS capped at ${N} (need 2 funded signers per issuer; have ${signers.length})`);
+            console.warn(`[!] N_ISSUERS capped at ${N} (have ${signers.length} funded signers)`);
         }
-        console.log(`[*] onboarding ${N} parallel issuers (each: ClaimIssuer + subject) ...`);
-
+        console.log(`[*] onboarding ${N} parallel issuers ...`);
         const issuers = [];
         for (let j = 0; j < N; j++) {
             const wallet = signers[2 + j];
-            const subjectOwner = signers[2 + N + j];
             const { claimIssuerContract } = await deployClaimIssuer(
                 trustedIssuersRegistry, wallet, deployerWallet
             );
-            const subject = await deployIdentity(
-                identityFactory, subjectOwner.address, `subject-${j}`, deployerWallet
-            );
-            // Authorise this issuer's CLAIM_SIGNER (purpose 3) key on its subject.
-            await addKeyToIdentity(subject, subjectOwner, wallet, 3, 1);
-            issuers.push({ wallet, ci: claimIssuerContract, subject, baseNonce: 0, sent: 0 });
+            issuers.push({ wallet, ci: claimIssuerContract, sent: 0 });
         }
-        // Bind each issuer to a node (round-robin) and snapshot its post-setup
-        // nonce on THAT node; assign sequential nonces per issuer.
-        for (let j = 0; j < issuers.length; j++) {
-            const iss = issuers[j];
-            iss.sendWallet = rawWallet(2 + j, j);
-            iss.provider = iss.sendWallet.provider;
-            iss.baseNonce = await iss.provider.getTransactionCount(iss.wallet.address, 'pending');
-        }
-        console.log(`[*] ${N} issuers ready, each authorised on its subject`);
-
-        const baseData = 'reg:2024/0001;course:1234;date:2024-07-01;grade:18';
-        makeAndSend = i => {
-            const iss = issuers[i % N];
-            const nonce = iss.baseNonce + (iss.sent++);
-            return sendAddClaim(iss.subject, iss.ci, iss.sendWallet, topicStr, `${baseData};v${i}`, nonce);
+        // Bind each issuer to a node (round-robin); nonces are assigned per issuer
+        // from a snapshot taken on THAT node.
+        const snapshotNonces = async () => {
+            for (const iss of issuers) {
+                iss.baseNonce = await iss.provider.getTransactionCount(iss.wallet.address, 'pending');
+                iss.sent = 0;
+            }
         };
-        // E-LAT (sequential, unloaded) uses issuer 0 on its node; nonce resolved
-        // live below since E-TPS advanced it.
-        sendOne = async n => sendAddClaim(
-            issuers[0].subject, issuers[0].ci, issuers[0].sendWallet, topicStr, `${baseData};lat${n}`, n
-        );
+        for (let j = 0; j < issuers.length; j++) {
+            issuers[j].sendWallet = rawWallet(2 + j, j);
+            issuers[j].provider = issuers[j].sendWallet.provider;
+        }
+        const nextNonce = iss => iss.baseNonce + (iss.sent++);
+        // A subject's contract handle bound to its issuer's sending wallet.
+        const bindSubject = (address, iss) => new ethers.Contract(address, Identity.abi, iss.sendWallet);
+
+        if (WORKLOAD === 'update') {
+            // One subject per issuer, owned by signers[2+N+j], with the issuer's
+            // CLAIM key authorised and a first certificate already written; every
+            // measured tx is a same-size rewrite (a correction) of that set.
+            for (let j = 0; j < N; j++) {
+                const owner = signers[2 + N + j];
+                const subject = await deployIdentity(identityFactory, owner.address, `subject-${j}`, deployerWallet);
+                await addKeyToIdentity(subject, owner, issuers[j].wallet, 3, 1);
+                const { tx } = await sendCertificateSet(subject, issuers[j].ci, issuers[j].wallet, [certificateEntry(`u${j}-init`)]);
+                await tx.wait();
+                issuers[j].subject = bindSubject(await subject.getAddress(), issuers[j]);
+            }
+            await snapshotNonces();
+            makeAndSend = i => {
+                const iss = issuers[i % N];
+                return sendSet(iss.subject, iss.ci, iss.sendWallet, [certificateEntry(`u${i}`)], nextNonce(iss));
+            };
+            sendOne = n => sendSet(
+                issuers[0].subject, issuers[0].ci, issuers[0].sendWallet, [certificateEntry(`ulat${n}`)], n
+            );
+        } else {
+            // issue / issue-next: TARGET distinct identities for E-TPS (identity i
+            // belongs to issuer i % N) plus LAT_REPS for E-LAT (issuer 0).
+            const total = TARGET + LAT_REPS;
+            const owners = Array.from({ length: total }, () => ethers.Wallet.createRandom().address);
+            const issuerOf = i => (i < TARGET ? issuers[i % N] : issuers[0]);
+            const deployer = rawWallet(0, 0);
+            const factory = identityFactory.connect(deployer);
+            let deployerNonce = await deployer.provider.getTransactionCount(deployer.address, 'pending');
+            console.log(`[*] creating ${total} student identities (pipelined) ...`);
+            const created = await stream(i => factory.createIdentityWithManagementKeys(
+                owners[i], `student-${Date.now()}-${i}`, [keyHash(issuerOf(i).wallet.address)],
+                { nonce: deployerNonce++, ...txFields(GAS_LIMIT_IDENTITY) }
+            ), total);
+            const failed = created.records.filter(r => !r.ok).length;
+            if (failed) {
+                const sample = created.records.find(r => !r.ok);
+                throw new Error(`${failed} identity creations failed; first: ${sample.err}`);
+            }
+            const subjects = [];
+            for (let i = 0; i < total; i++) {
+                subjects.push(bindSubject(await identityFactory.getIdentity(owners[i]), issuerOf(i)));
+            }
+
+            const first = i => [certificateEntry(`i${i}-0`)];
+            if (WORKLOAD === 'issue-next') {
+                // Give every identity its first certificate before measuring.
+                await snapshotNonces();
+                console.log(`[*] writing first certificates to ${total} identities (setup) ...`);
+                const setup = await stream(i => {
+                    const iss = issuerOf(i);
+                    return sendSet(subjects[i], iss.ci, iss.sendWallet, first(i), nextNonce(iss));
+                }, total);
+                const setupFailed = setup.records.filter(r => !r.ok).length;
+                if (setupFailed) throw new Error(`${setupFailed} first-certificate writes failed`);
+            }
+            const entriesFor = i => (WORKLOAD === 'issue'
+                ? first(i)
+                : [...first(i), certificateEntry(`i${i}-1`)]);
+
+            await snapshotNonces();
+            makeAndSend = i => {
+                const iss = issuerOf(i);
+                return sendSet(subjects[i], iss.ci, iss.sendWallet, entriesFor(i), nextNonce(iss));
+            };
+            // E-LAT: sequential, on the reserved identities; n is issuer 0's nonce.
+            let latIndex = TARGET;
+            sendOne = n => {
+                const i = latIndex++;
+                return sendSet(subjects[i], issuers[0].ci, issuers[0].sendWallet, entriesFor(i), n);
+            };
+        }
+        console.log(`[*] ${N} issuers ready (workload ${WORKLOAD})`);
         main._latProvider = issuers[0].provider;
         main._latAddress = issuers[0].wallet.address;
     } else {
-        throw new Error(`unknown WORKLOAD=${WORKLOAD} (use addClaim|transfer)`);
+        throw new Error(`unknown WORKLOAD=${WORKLOAD} (use issue|issue-next|update|transfer)`);
     }
 
     // ====================================================================
