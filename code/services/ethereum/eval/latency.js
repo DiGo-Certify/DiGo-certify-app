@@ -36,6 +36,10 @@
  * Latency is dominated by block time and RPC round-trips, not by gas, so cold vs.
  * warm storage is immaterial; we reuse one Identity/ClaimIssuer across reps.
  *
+ * RESUMING. Set CLAIM_ISSUER, IDENTITY and/or VERIFIER to the addresses an
+ * earlier run printed to reuse those contracts instead of deploying them again
+ * (each costs several million gas on a public testnet).
+ *
  * Output: eval/results/latency.csv (same schema as measure.csv) + a printed
  * median/p95 summary. Send me the CSV to fill tab:eval-latency.
  */
@@ -123,37 +127,77 @@ async function main() {
     console.log(`[i] funded wallet: ${funded.address}`);
     console.log(`[i] balance: ${ethers.formatEther(await ethers.provider.getBalance(funded.address))} ETH`);
 
+    const feeData = await ethers.provider.getFeeData();
+    if (feeData.gasPrice) {
+        console.log(`[i] gas price: ${Number(ethers.formatUnits(feeData.gasPrice, 'gwei')).toFixed(2)} gwei`);
+    }
+
     // ---- One-time setup, all paid by the single funded wallet, all awaited ---
+    // Each contract can be reused from an earlier (e.g. interrupted) run by
+    // setting its address: CLAIM_ISSUER, IDENTITY, VERIFIER. The addresses are
+    // printed as each step completes.
+    async function ensureSigningKey(contract, label) {
+        if (!(await contract.keyHasPurpose(keyHash(funded.address), SIGN_CLAIM_PURPOSE))) {
+            throw new Error(`${label}: the funded wallet holds no claim-signer key on it`);
+        }
+    }
+
     // 1) A ClaimIssuer owned + signed by the funded wallet.
-    const claimIssuer = await new ethers.ContractFactory(
-        ClaimIssuer.abi, ClaimIssuer.bytecode, funded
-    ).deploy(funded.address);
-    await claimIssuer.waitForDeployment();
-    await (await claimIssuer.connect(funded).addKey(
-        keyHash(funded.address), SIGN_CLAIM_PURPOSE, ECDSA_KEY_TYPE
-    )).wait();
-    console.log(`[i] ClaimIssuer: ${await claimIssuer.getAddress()}`);
+    let claimIssuer;
+    if (process.env.CLAIM_ISSUER) {
+        claimIssuer = new ethers.Contract(process.env.CLAIM_ISSUER, ClaimIssuer.abi, funded);
+        await ensureSigningKey(claimIssuer, 'CLAIM_ISSUER');
+        console.log(`[i] ClaimIssuer (reused): ${process.env.CLAIM_ISSUER}`);
+    } else {
+        claimIssuer = await new ethers.ContractFactory(
+            ClaimIssuer.abi, ClaimIssuer.bytecode, funded
+        ).deploy(funded.address);
+        await claimIssuer.waitForDeployment();
+        await (await claimIssuer.connect(funded).addKey(
+            keyHash(funded.address), SIGN_CLAIM_PURPOSE, ECDSA_KEY_TYPE
+        )).wait();
+        console.log(`[i] ClaimIssuer: ${await claimIssuer.getAddress()}`);
+    }
 
     // 2) A subject Identity owned by the funded wallet; authorise the issuer's
     //    signing key on it so it may write (and send) claims.
-    const identity = await new ethers.ContractFactory(
-        Identity.abi, Identity.bytecode, funded
-    ).deploy(funded.address, false);
-    await identity.waitForDeployment();
-    await (await identity.connect(funded).addKey(
-        keyHash(funded.address), SIGN_CLAIM_PURPOSE, ECDSA_KEY_TYPE
-    )).wait();
-    console.log(`[i] Identity: ${await identity.getAddress()}`);
+    let identity;
+    if (process.env.IDENTITY) {
+        identity = new ethers.Contract(process.env.IDENTITY, Identity.abi, funded);
+        await ensureSigningKey(identity, 'IDENTITY');
+        console.log(`[i] Identity (reused): ${process.env.IDENTITY}`);
+    } else {
+        identity = await new ethers.ContractFactory(
+            Identity.abi, Identity.bytecode, funded
+        ).deploy(funded.address, false);
+        await identity.waitForDeployment();
+        await (await identity.connect(funded).addKey(
+            keyHash(funded.address), SIGN_CLAIM_PURPOSE, ECDSA_KEY_TYPE
+        )).wait();
+        console.log(`[i] Identity: ${await identity.getAddress()}`);
+    }
 
     // 3) For validation: a trusted-issuer registry accrediting the ClaimIssuer
     //    for the certificate topic, and the CertificateVerifier bound to it.
-    const registry = await ethers.deployContract('TrustedIssuersRegistry', funded);
-    await registry.waitForDeployment();
-    await (await registry.init()).wait();
-    await (await registry.addTrustedIssuer(await claimIssuer.getAddress(), [CERTIFICATE_TOPIC])).wait();
-    const verifier = await ethers.deployContract('CertificateVerifier', [await registry.getAddress()], funded);
-    await verifier.waitForDeployment();
-    console.log(`[i] CertificateVerifier: ${await verifier.getAddress()}`);
+    let verifier;
+    if (process.env.VERIFIER) {
+        verifier = await ethers.getContractAt('CertificateVerifier', process.env.VERIFIER, funded);
+        console.log(`[i] CertificateVerifier (reused): ${process.env.VERIFIER}`);
+    } else {
+        const registry = await ethers.deployContract('TrustedIssuersRegistry', funded);
+        await registry.waitForDeployment();
+        await (await registry.init()).wait();
+        await (await registry.addTrustedIssuer(await claimIssuer.getAddress(), [CERTIFICATE_TOPIC])).wait();
+        verifier = await ethers.deployContract('CertificateVerifier', [await registry.getAddress()], funded);
+        await verifier.waitForDeployment();
+        console.log(`[i] CertificateVerifier: ${await verifier.getAddress()}`);
+    }
+
+    // If a reused identity already holds this issuer's set, run 0 is a rewrite.
+    const claimId = ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(
+        ['address', 'uint256'], [await claimIssuer.getAddress(), CERTIFICATE_TOPIC]
+    ));
+    const hadClaim = (await identity.getClaim(claimId))[0] !== 0n;
 
     const topicName = CLAIM_TOPICS_OBJ.CERTIFICATE;
 
@@ -168,7 +212,7 @@ async function main() {
         const ms = performance.now() - t0;
         issueMs.push(ms);
         current = entry;
-        const kind = run === 0 ? 'first' : 'rewrite';
+        const kind = run === 0 && !hadClaim ? 'first' : 'rewrite';
         await recordReceipt('issue', run, receipt, ms, { confirmations: CONFIRMATIONS, kind });
         console.log(`[i] issue run=${run} (${kind}) ${fx(ms)}ms gas=${receipt.gasUsed}`);
     }
