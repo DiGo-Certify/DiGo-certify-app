@@ -77,8 +77,9 @@ meaningful against a network with real block times (a testnet or private net).
   by lookup). Useful as a lower-bound comparison for the identity + compliance
   layer.
 - **`sweeps.js`** — scalability sweeps: issuer-resolution cost as the
-  trusted-issuer registry grows, and `addClaim` gas + validation read latency as
-  the number of claims on one identity grows. Writes raw and summarised
+  trusted-issuer registry grows, `addClaim` gas and on-chain verification gas and
+  latency as the number of claims on one identity grows, and write and
+  verification gas as one institution's certificate set grows. Writes raw and summarised
   (median/p95/min/max) CSVs.
 - **`latency.js`** — end-to-end issuance and validation latency against a live
   network, intended for Sepolia (or a private net). Uses a single funded key.
@@ -152,7 +153,10 @@ one row per run.
 - **Claims-per-identity sweep.** Because `claimId = keccak256(issuer, topic)`, N
   claims under one topic need N distinct issuers (institutions); the sweep deploys
   real `ClaimIssuer` contracts, since `Identity.addClaim` validates external
-  issuers on-chain via `isClaimValid`. Each holds a certificate set of one.
+  issuers on-chain via `isClaimValid`. Each is accredited and holds a certificate
+  set of one. The sweep records `certifyingIssuer` execution gas for the first
+  issuer's digest (found at once) and the last issuer's (every set scanned), and
+  the latency of the worst-case call.
 - **Certificate-set sweep.** `sweep-set*.csv` grows ONE institution's set on one
   student from 1 to `MAX_SET` certificates, recording the gas of each rewrite and
   the execution gas and latency of `certifyingIssuer` for the last digest.

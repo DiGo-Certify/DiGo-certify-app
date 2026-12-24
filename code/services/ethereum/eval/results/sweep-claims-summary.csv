@@ -1,7 +1,7 @@
-network,claimsHeld,reps,addClaimGas,readMs_med,readMs_p95,readMs_min,readMs_max
-hardhat,5,10,290756,5.1,6.1,4.0,6.1
-hardhat,10,10,290744,12.6,20.4,10.2,20.4
-hardhat,15,10,290756,19.6,31.4,15.9,31.4
-hardhat,20,10,290768,26.6,34.9,22.5,34.9
-hardhat,25,10,290768,39.9,49.2,30.2,49.2
-hardhat,30,10,290768,37.9,45.4,31.3,45.4
+network,claimsHeld,reps,addClaimGas,verifyGasFirst,verifyGasLast,verifyMs_med,verifyMs_p95,verifyMs_min,verifyMs_max
+hardhat,5,10,358738,127213,277333,3.6,5.1,2.6,5.1
+hardhat,10,10,358738,139377,477247,6.5,8.0,6.2,8.0
+hardhat,15,10,358738,151541,677274,6.8,8.6,5.6,8.6
+hardhat,20,10,358738,163706,877415,10.8,11.1,8.2,11.1
+hardhat,25,10,358738,175873,1077670,9.2,9.3,8.6,9.3
+hardhat,30,10,358738,188040,1278038,9.7,10.0,9.5,10.0
