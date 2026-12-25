@@ -76,6 +76,24 @@ const LAT_REPS = Number(process.env.LAT_REPS ?? 20);
 const N_ISSUERS = Number(process.env.N_ISSUERS ?? 8);
 const GAS_LIMIT_OP = Number(process.env.GAS_LIMIT_OP ?? 900000);
 const GAS_LIMIT_IDENTITY = Number(process.env.GAS_LIMIT_IDENTITY ?? 1500000);
+// Setup sends every identity creation from ONE account (the factory owner).
+// Besu's transaction pool keeps at most 200 transactions per sender by default
+// and rejects the rest, so setup keeps fewer than that in flight. The measured
+// streams spread across N_ISSUERS senders and are not affected.
+const SETUP_INFLIGHT_PER_SENDER = Number(process.env.SETUP_INFLIGHT_PER_SENDER ?? 150);
+// Setup is not measured, so it runs at a gentler pace: on small validators,
+// near-full blocks of cold first writes can take longer to build and import than
+// the QBFT round timeout, and the resulting round changes can deadlock Besu.
+const SETUP_INFLIGHT = Number(process.env.SETUP_INFLIGHT ?? 40);
+// Before measuring, wait for IDLE_BLOCKS consecutive empty blocks, each arriving
+// on time, so the stream starts from a settled chain.
+const IDLE_BLOCKS = Number(process.env.IDLE_BLOCKS ?? 5);
+// Abort, rather than hang, if the chain produces no block for this long.
+const WATCHDOG_S = Number(process.env.WATCHDOG_S ?? 60);
+// Abort if transactions are in flight but none completes for this long: Besu can
+// drop an accepted transaction from its pool, and every later nonce of that
+// sender then waits for the gap forever while blocks keep coming.
+const STALL_S = Number(process.env.STALL_S ?? 60);
 
 const OUT_DIR = path.join(__dirname, 'results');
 const CSV = path.join(OUT_DIR, 'throughput.csv');
@@ -135,11 +153,12 @@ async function sendSet(subject, issuerContract, issuerWallet, entries, nonce) {
  * Returns { records, t0 } where each record is {i, submitMs, minedMs, latencyMs,
  * block, gasUsed, ok}. Times are ms relative to t0 (first submit).
  */
-async function stream(makeAndSend, count = TARGET) {
+async function stream(makeAndSend, count = TARGET, maxInflight = MAX_INFLIGHT) {
     const records = [];
     let submitted = 0;
     const inflight = new Set();
     const t0 = performance.now();
+    let lastProgress = Date.now();
 
     const launch = i => {
         const submitMs = performance.now() - t0;
@@ -157,15 +176,64 @@ async function stream(makeAndSend, count = TARGET) {
                 i, submitMs, minedMs, latencyMs: minedMs - submitMs,
                 block: -1, gasUsed: 0, ok: false, err: err.shortMessage || err.message,
             });
-        }).finally(() => inflight.delete(p));
+        }).finally(() => { inflight.delete(p); lastProgress = Date.now(); });
         inflight.add(p);
     };
 
     while (submitted < count || inflight.size) {
-        while (submitted < count && inflight.size < MAX_INFLIGHT) launch(submitted++);
-        if (inflight.size) await Promise.race(inflight);
+        while (submitted < count && inflight.size < maxInflight) launch(submitted++);
+        if (!inflight.size) continue;
+        let timer;
+        const tick = new Promise(r => { timer = setTimeout(r, 5000); });
+        await Promise.race([...inflight, tick]);
+        clearTimeout(timer);
+        if (inflight.size && Date.now() - lastProgress > STALL_S * 1000) {
+            console.error(`[!] stall: ${inflight.size} txs pending, none completed for ${STALL_S}s ` +
+                `(${records.length}/${count} done); aborting`);
+            process.exit(3);
+        }
     }
     return { records, t0 };
+}
+
+/**
+ * Abort the process if the chain stops producing blocks for WATCHDOG_S seconds
+ * (e.g. a consensus stall), instead of waiting on receipts forever. Returns a
+ * function that stops the watchdog.
+ */
+function startWatchdog() {
+    let last = -1;
+    let lastChange = Date.now();
+    const timer = setInterval(async () => {
+        try {
+            const n = await ethers.provider.getBlockNumber();
+            if (n !== last) { last = n; lastChange = Date.now(); return; }
+        } catch { /* a failed poll counts as no progress */ }
+        if (Date.now() - lastChange > WATCHDOG_S * 1000) {
+            console.error(`[!] watchdog: no new block for ${WATCHDOG_S}s (stuck at #${last}); aborting`);
+            process.exit(2);
+        }
+    }, 5000);
+    timer.unref();
+    return () => clearInterval(timer);
+}
+
+/** Wait until IDLE_BLOCKS consecutive blocks are empty and on time. */
+async function waitForIdle(blockPeriodS) {
+    const deadline = Date.now() + 10 * 60 * 1000;
+    let streak = 0;
+    let prev = await ethers.provider.getBlock('latest');
+    console.log(`[*] waiting for ${IDLE_BLOCKS} consecutive empty blocks before measuring ...`);
+    while (streak < IDLE_BLOCKS) {
+        if (Date.now() > deadline) throw new Error('chain did not settle within 10 minutes');
+        await new Promise(r => setTimeout(r, 500));
+        const blk = await ethers.provider.getBlock('latest');
+        if (!blk || blk.number === prev.number) continue;
+        const onTime = blk.timestamp - prev.timestamp <= 2 * Math.max(1, blockPeriodS);
+        streak = blk.transactions.length === 0 && onTime && blk.number === prev.number + 1 ? streak + 1 : 0;
+        prev = blk;
+    }
+    console.log(`[*] chain idle at #${prev.number}`);
 }
 
 /** Scan blocks firstBlock..lastBlock and return per-block tx counts + gas. */
@@ -231,6 +299,7 @@ function recordSummary(experiment, blockPeriodS, agg, params = {}) {
 
 async function main() {
     const bp = await measureBlockPeriod();
+    const stopWatchdog = startWatchdog();
     console.log(`network=${network.name} chainId=${network.config.chainId} ` +
         `workload=${WORKLOAD} target=${TARGET} inflight=${MAX_INFLIGHT} blockPeriod~${bp}s`);
 
@@ -371,7 +440,7 @@ async function main() {
             const created = await stream(i => factory.createIdentityWithManagementKeys(
                 owners[i], `student-${Date.now()}-${i}`, [keyHash(issuerOf(i).wallet.address)],
                 { nonce: deployerNonce++, ...txFields(GAS_LIMIT_IDENTITY) }
-            ), total);
+            ), total, Math.min(MAX_INFLIGHT, SETUP_INFLIGHT_PER_SENDER, SETUP_INFLIGHT));
             const failed = created.records.filter(r => !r.ok).length;
             if (failed) {
                 const sample = created.records.find(r => !r.ok);
@@ -390,7 +459,7 @@ async function main() {
                 const setup = await stream(i => {
                     const iss = issuerOf(i);
                     return sendSet(subjects[i], iss.ci, iss.sendWallet, first(i), nextNonce(iss));
-                }, total);
+                }, total, Math.min(MAX_INFLIGHT, SETUP_INFLIGHT));
                 const setupFailed = setup.records.filter(r => !r.ok).length;
                 if (setupFailed) throw new Error(`${setupFailed} first-certificate writes failed`);
             }
@@ -420,6 +489,7 @@ async function main() {
     // ====================================================================
     // E-TPS: sustained streaming throughput
     // ====================================================================
+    await waitForIdle(bp);
     console.log(`[*] E-TPS: streaming ${TARGET} ${WORKLOAD} txs (<=${MAX_INFLIGHT} in flight) ...`);
     const { records } = await stream(makeAndSend);
     for (const r of records) {
@@ -490,6 +560,7 @@ async function main() {
     );
 
     // Raw providers poll for blocks; release them so the process can exit.
+    stopWatchdog();
     for (const p of providers) p.destroy();
 
     console.log(`\nDone. Summary -> ${CSV}  (per-tx -> ${TXCSV})`);

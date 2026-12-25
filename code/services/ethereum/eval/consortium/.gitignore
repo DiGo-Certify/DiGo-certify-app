@@ -4,3 +4,4 @@ besu/out/
 besu/alloc.json
 besu/qbft-config.json
 ansible/inventory.ini
+keys/
