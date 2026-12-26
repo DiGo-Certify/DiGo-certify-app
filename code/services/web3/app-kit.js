@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAppKit } from '@reown/appkit-react-native';
 import { EthersAdapter } from '@reown/appkit-ethers-react-native';
 import { safeJsonParse, safeJsonStringify } from '@walletconnect/safe-json';
+import { createURL } from 'expo-linking';
 import { mainnet, sepolia } from 'viem/chains';
 
 import config from '@/config.json';
@@ -55,7 +56,7 @@ export const appKit = createAppKit({
         url: 'https://github.com/DiGo-Certify/DiGo-certify-app',
         icons: ['https://raw.githubusercontent.com/DiGo-Certify/DiGo-certify-app/main/docs/images/logo.png'],
         redirect: {
-            native: 'digo-certify://',
+            native: createURL(''),
         },
     },
     features: {

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Alert } from 'react-native';
 import { IconButton } from 'react-native-paper';
 import * as DocumentPicker from 'expo-document-picker';
-import * as FileSystem from 'expo-file-system';
+import { File } from 'expo-file-system';
 
 // Components & Constants
 import Images from '@/constants/images';
@@ -121,9 +121,7 @@ const Validation = () => {
             if (result.canceled) return;
 
             const { uri, name } = result.assets[0];
-            const fileContents = await FileSystem.readAsStringAsync(uri, {
-                encoding: FileSystem.EncodingType.Base64,
-            });
+            const fileContents = await new File(uri).base64();
 
             setContent(fileContents);
             setCertificateLink(name);

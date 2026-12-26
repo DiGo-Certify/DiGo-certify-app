@@ -10,7 +10,7 @@ import Background from '@/components/Background';
 import { useCertificateEmission } from '@/hooks/useCertificateEmission';
 import { validateCertificateForm } from '@/utils/validation';
 import * as DocumentPicker from 'expo-document-picker';
-import * as FileSystem from 'expo-file-system';
+import { File } from 'expo-file-system';
 
 const EmissionScreen = () => {
     const { form, fileInfo, isLoading, error, setField, setFile, emitCertificate } = useCertificateEmission();
@@ -32,9 +32,7 @@ const EmissionScreen = () => {
                     return;
                 }
 
-                const fileContents = await FileSystem.readAsStringAsync(uri, {
-                    encoding: FileSystem.EncodingType.Base64,
-                });
+                const fileContents = await new File(uri).base64();
 
                 if (!fileContents) {
                     Alert.alert('Error', 'Could not read the selected file');
