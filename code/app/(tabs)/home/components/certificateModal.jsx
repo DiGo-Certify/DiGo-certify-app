@@ -1,55 +1,58 @@
-import { Linking, StyleSheet } from 'react-native';
+import { Alert, Linking, Share, StyleSheet } from 'react-native';
 import { Button, Text, Portal, Modal } from 'react-native-paper';
 import Colors from '@/constants/colors';
-import FormField from '@/components/FormField';
-import { decrypt } from '@/services/ethereum/scripts/utils/encryption/aes-256';
-import { useState } from 'react';
 import ClickableText from '@/components/ClickableText';
+import { certificateToken } from '@/services/ethereum/scripts/claims/certificateSet';
 
 /**
- * Component that renders a modal to input a private key
+ * Details of a certificate kept on this device: its link (or file name), its
+ * on-chain status, and actions to share it with a verifier (the certificate
+ * with its salt) or remove it from the device.
  */
-function PasswordModal({ visible, onDismiss, encryptedURI }) {
-    const [password, setPassword] = useState('');
-    const [decryptedURI, setDecryptedURI] = useState('');
+function CertificateDetailsModal({ visible, onDismiss, certificate, onRemove }) {
+    if (!certificate) return null;
 
-    const handleDecrypt = () => {
-        const decrypted = decrypt(encryptedURI, password);
-        setDecryptedURI(decrypted);
-    };
+    const isLink = certificate.kind !== 'file';
+    const shareMessage = isLink
+        ? certificateToken(certificate.reference, certificate.salt)
+        : `Certificate "${certificate.name}" (send the file too). Salt: ${certificate.salt}`;
+
+    const confirmRemove = () =>
+        Alert.alert(
+            'Remove Certificate',
+            'Remove this certificate from this device? It stays valid on-chain; you can obtain it again from your institution.',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Remove', style: 'destructive', onPress: () => onRemove(certificate) },
+            ]
+        );
 
     return (
         <Portal>
-            <Modal
-                animationType="slide"
-                onDismiss={onDismiss}
-                visible={visible}
-                contentContainerStyle={styles.modalView}
-            >
-                <Text style={styles.modalTitle}>Enter Password</Text>
-                <Text style={styles.modalSubtitleText}>Enter your password to decrypt the URI</Text>
-                <FormField
-                    label="Password"
-                    value={password}
-                    onChange={setPassword}
-                    secure={true}
-                    style={styles.modalInput}
-                />
+            <Modal onDismiss={onDismiss} visible={visible} contentContainerStyle={styles.modalView}>
+                <Text style={styles.modalTitle}>{certificate.title}</Text>
+                <Text style={styles.modalSubtitleText}>
+                    {certificate.issuer || 'Unknown institution'} · {certificate.status}
+                </Text>
+                {isLink ? (
+                    <ClickableText
+                        text={certificate.reference}
+                        style={styles.uriText}
+                        onPress={() => Linking.openURL(certificate.reference)}
+                    />
+                ) : null}
                 <Button
                     mode="contained"
-                    onPress={handleDecrypt}
+                    icon="share-variant"
+                    onPress={() => Share.share({ message: shareMessage })}
                     style={styles.modalSubmitButton}
                     labelStyle={styles.modalButtonText}
                 >
-                    Show certificate
+                    Share with a verifier
                 </Button>
-                {decryptedURI ? (
-                    <ClickableText
-                        text={decryptedURI}
-                        style={styles.uriText}
-                        onPress={() => Linking.openURL(decryptedURI)}
-                    />
-                ) : null}
+                <Button mode="text" icon="delete" onPress={confirmRemove} textColor={Colors.error || '#D32F2F'}>
+                    Remove from this device
+                </Button>
             </Modal>
         </Portal>
     );
@@ -74,9 +77,6 @@ const styles = StyleSheet.create({
         color: Colors.darkGray,
         marginTop: 4,
     },
-    modalInput: {
-        marginTop: 16,
-    },
     modalSubmitButton: {
         marginTop: 20,
         borderRadius: 8,
@@ -98,4 +98,4 @@ const styles = StyleSheet.create({
     },
 });
 
-export default PasswordModal;
+export default CertificateDetailsModal;

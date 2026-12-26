@@ -9,10 +9,14 @@
  * and appends one CSV row per run to eval/results/measure.csv.
  *
  * STATUS: every life-cycle operation in the catalog is wired — deployIdentity,
- * addClaim (cold + warm), addKeyToIdentity, addTrustedIssuer, deployClaimIssuer
- * and its lightweight alternative onboardIssuerIdentity (issuer as identity
- * proxy), the contract deployments, and the E4 validation read path. See the
- * "Operation catalog" section of ../README.md for the catalog.
+ * the certificate-set life cycle (first certificate = addClaim:cold, further
+ * certificate = certificate:append, correction = addClaim:warm +
+ * revokeClaimBySignature, revoke one, revoke the last one; see
+ * eval/lib/certificates.js), addKeyToIdentity, addTrustedIssuer,
+ * deployClaimIssuer and its lightweight alternative onboardIssuerIdentity
+ * (issuer as identity proxy), the contract deployments, and the E4 validation
+ * path (on-chain CertificateVerifier.certifyingIssuer). See the "Operation
+ * catalog" section of ../README.md for the catalog.
  *
  * Gas is the primary, deterministic metric (identical on any EVM chain). On the
  * local network the cost columns are ~0 and are computed in post-processing from
@@ -36,9 +40,14 @@ const { deployIdentity } = require('../scripts/identities/deploy-identity');
 const { deployClaimIssuer } = require('../scripts/claimIssuer/deploy-claim-issuer');
 const { addKeyToIdentity } = require('../scripts/claimIssuer/addKeyToIdentity');
 const { CLAIM_TOPICS, CLAIM_TOPICS_OBJ } = require('../scripts/claims/claimTopics');
-const hash = require('../scripts/utils/encryption/hash');
-// const { addClaim } = require('../scripts/claims/add-claim'); // see buildClaimTx note
 const { getClaimsByTopic } = require('../scripts/claims/getClaimsByTopic');
+const { decodeCertificateSet } = require('../scripts/claims/certificateSet');
+const {
+    CERTIFICATE_TOPIC,
+    certificateEntry,
+    sendCertificateSet,
+    certificateClaimId,
+} = require('./lib/certificates');
 
 const REPS = Number(process.env.REPS ?? 30);
 const DEPLOY_REPS = Number(process.env.DEPLOY_REPS ?? 3); // deploy gas is deterministic
@@ -139,42 +148,6 @@ async function measureView(operation, estimateFn, callFn, params = {}) {
     console.log(`[✓] ${operation} (view): ${REPS} runs -> ${CSV}`);
 }
 
-/**
- * Build (off-chain) and send the on-chain `addClaim` transaction, returning the
- * pending tx so its gas can be measured. This mirrors scripts/claims/add-claim.js
- * exactly (the only gas-consuming step is identity.addClaim); we replicate it
- * here because add-claim.js returns the ClaimAdded event args, not the tx.
- * Keep in sync with add-claim.js if that file changes.
- */
-async function buildClaimTx(
-    receiverIdentity,
-    claimIssuerContract,
-    claimIssuerWallet,
-    claimTopic,
-    claimData,
-    scheme = 1, // ECDSA
-    uri = ''
-) {
-    const issuer = await claimIssuerContract.getAddress();
-    const identity = await receiverIdentity.getAddress();
-    const topic = ethers.id(claimTopic);
-    const data = ethers.toUtf8Bytes(claimData);
-    const signature = await claimIssuerWallet.signMessage(
-        ethers.getBytes(
-            ethers.keccak256(
-                ethers.AbiCoder.defaultAbiCoder().encode(
-                    ['address', 'uint256', 'bytes'],
-                    [identity, topic, data]
-                )
-            )
-        )
-    );
-    const uriField = uri ? hash(uri) : '';
-    return receiverIdentity
-        .connect(claimIssuerWallet)
-        .addClaim(topic, scheme, issuer, signature, data, uriField);
-}
-
 async function main() {
     console.log(`network=${network.name} reps=${REPS}`);
 
@@ -197,8 +170,9 @@ async function main() {
         run => ({ run })
     );
 
-    // --- addClaim (COLD and WARM) ---------------------------------------
-    // Setup: one trusted claim issuer, reused across runs.
+    // --- Certificate-set life cycle ----------------------------------------
+    // Setup: one trusted claim issuer (a full ClaimIssuer, so previous versions
+    // of a set can be revoked by signature), reused across runs.
     const signers = await ethers.getSigners();
     const claimIssuerWallet = signers[2]; // signers[0]=deployer, [1]=agent (fixture)
     const { claimIssuerContract } = await deployClaimIssuer(
@@ -206,14 +180,34 @@ async function main() {
         claimIssuerWallet,
         deployerWallet
     );
-
+    const issuerAddress = await claimIssuerContract.getAddress();
+    const claimIssuer = claimIssuerContract.connect(claimIssuerWallet);
     const claimTopic = CLAIM_TOPICS_OBJ.CERTIFICATE;
-    // A certificate-sized payload; vary length to study gas vs. data size.
-    const claimData = 'reg:2024/0001;course:1234;date:2024-07-01;grade:18';
 
-    // COLD: fresh identity (+ issuer key authorised) per run, first write to a
-    // (issuer, topic) slot -> emits ClaimAdded. Bounded by the number of funded
-    // signers on the local network (Hardhat gives 20 by default).
+    // Write a new version of `id`'s set and record it; returns the receipt and
+    // keeps id.entries / id.signature pointing at the current version.
+    async function writeSet(id, entries) {
+        const t0 = performance.now();
+        const { tx, data, signature } = await sendCertificateSet(
+            id.identity, claimIssuerContract, claimIssuerWallet, entries
+        );
+        const receipt = await tx.wait();
+        const ms = performance.now() - t0;
+        id.entries = entries;
+        id.signature = signature;
+        return { receipt, ms, bytes: data.length };
+    }
+
+    // Revoke a previous version of a set (full ClaimIssuer only).
+    async function revokeVersion(signature) {
+        const t0 = performance.now();
+        const receipt = await (await claimIssuer.revokeClaimBySignature(signature)).wait();
+        return { receipt, ms: performance.now() - t0 };
+    }
+
+    // FIRST certificate: fresh identity (+ issuer key authorised) per run, first
+    // write to the (issuer, topic) slot -> ClaimAdded, a set of one. Bounded by
+    // the number of funded signers on the local network.
     const available = signers.length - 3; // reserve 0,1,2
     const coldRuns = Math.min(REPS, Math.max(available, 0));
     if (coldRuns < REPS) {
@@ -234,38 +228,69 @@ async function main() {
         // Authorise the issuer's CLAIM_SIGNER key on the student identity.
         await addKeyToIdentity(identity, studentWallet, claimIssuerWallet, 3, 1);
 
-        const t0 = performance.now();
-        const tx = await buildClaimTx(
-            identity, claimIssuerContract, claimIssuerWallet, claimTopic, claimData
-        );
-        const receipt = await tx.wait();
-        await recordReceipt('addClaim:cold', run, receipt, performance.now() - t0, {
-            bytes: claimData.length,
-        });
-        identities.push({ identity, studentWallet });
+        const id = { identity, studentWallet };
+        const { receipt, ms, bytes } = await writeSet(id, [certificateEntry(`s${run}-0`)]);
+        await recordReceipt('addClaim:cold', run, receipt, ms, { certificates: 1, bytes });
+        identities.push(id);
     }
-    console.log(`[✓] addClaim:cold: ${coldRuns} runs -> ${CSV}`);
+    console.log(`[✓] addClaim:cold (first certificate): ${coldRuns} runs -> ${CSV}`);
 
-    // WARM: rewrite the same (issuer, topic) on an existing identity -> emits
-    // ClaimChanged (this is also the certificate-update path). Not signer-bound.
+    // FURTHER certificate: the same institution issues a second certificate to
+    // each of those students -> rewrite of the existing slot, set grows 1 -> 2.
+    for (let run = 0; run < identities.length; run++) {
+        const id = identities[run];
+        const { receipt, ms, bytes } = await writeSet(id, [...id.entries, certificateEntry(`s${run}-1`)]);
+        await recordReceipt('certificate:append', run, receipt, ms, { certificates: 2, bytes });
+    }
+    console.log(`[✓] certificate:append (further certificate): ${identities.length} runs -> ${CSV}`);
+
+    // CORRECTION: on one identity, replace the last certificate's digest each run
+    // (same set size) and revoke the previous version's signature. Records the
+    // rewrite (addClaim:warm, also the generic update path), the revocation, and
+    // their sum. Not signer-bound.
     const warm = identities[0];
     if (warm) {
         for (let run = 0; run < REPS; run++) {
-            const t0 = performance.now();
-            const tx = await buildClaimTx(
-                warm.identity,
-                claimIssuerContract,
-                claimIssuerWallet,
-                claimTopic,
-                `${claimData};v${run + 1}` // new content, same claimId => update
-            );
-            const receipt = await tx.wait();
-            await recordReceipt('addClaim:warm', run, receipt, performance.now() - t0, {
-                bytes: claimData.length,
-            });
+            const previous = warm.signature;
+            const entries = [...warm.entries.slice(0, -1), certificateEntry(`s0-fix${run}`)];
+            const w = await writeSet(warm, entries);
+            const r = await revokeVersion(previous);
+            const params = { certificates: entries.length, bytes: w.bytes };
+            await recordReceipt('addClaim:warm', run, w.receipt, w.ms, params);
+            await recordReceipt('revokeClaimBySignature', run, r.receipt, r.ms);
+            await recordGas('certificate:correct', run, w.receipt.gasUsed + r.receipt.gasUsed,
+                r.receipt.gasPrice, w.ms + r.ms, r.receipt.blockNumber,
+                { ...params, parts: 'addClaim:warm+revokeClaimBySignature' });
         }
-        console.log(`[✓] addClaim:warm: ${REPS} runs -> ${CSV}`);
+        console.log(`[✓] certificate:correct (addClaim:warm + revokeClaimBySignature): ${REPS} runs -> ${CSV}`);
     }
+
+    // REVOKE ONE of two certificates (set 2 -> 1), then REVOKE THE LAST one
+    // (removeClaim), each followed by revoking the previous version. Uses the
+    // remaining identities (identities[0] keeps its set for validation below).
+    const revokable = identities.slice(1);
+    for (let run = 0; run < revokable.length; run++) {
+        const id = revokable[run];
+        const previous = id.signature;
+        const w = await writeSet(id, id.entries.slice(1));
+        const r = await revokeVersion(previous);
+        await recordGas('certificate:revoke-one', run, w.receipt.gasUsed + r.receipt.gasUsed,
+            r.receipt.gasPrice, w.ms + r.ms, r.receipt.blockNumber,
+            { certificates: 1, parts: 'addClaim:rewrite+revokeClaimBySignature' });
+    }
+    console.log(`[✓] certificate:revoke-one: ${revokable.length} runs -> ${CSV}`);
+    for (let run = 0; run < revokable.length; run++) {
+        const id = revokable[run];
+        const t0 = performance.now();
+        const rm = await (await id.identity.connect(claimIssuerWallet)
+            .removeClaim(certificateClaimId(issuerAddress))).wait();
+        const msRemove = performance.now() - t0;
+        const r = await revokeVersion(id.signature);
+        await recordGas('certificate:revoke-last', run, rm.gasUsed + r.receipt.gasUsed,
+            r.receipt.gasPrice, msRemove + r.ms, r.receipt.blockNumber,
+            { certificates: 0, parts: 'removeClaim+revokeClaimBySignature' });
+    }
+    console.log(`[✓] certificate:revoke-last: ${revokable.length} runs -> ${CSV}`);
 
     // --- addKeyToIdentity (fresh CLAIM_SIGNER key each run, on an existing
     // identity; addKeyToIdentity returns event args, so we send addKey here) ---
@@ -380,67 +405,54 @@ async function main() {
     }
 
     // ====================================================================
-    // E4 — validation read path (0 gas to the caller; latency + view gas)
+    // E4 — validation (0 gas to the caller; latency + view gas)
     // ====================================================================
-    // Two distinct validation paths, both read-only (external callers pay 0 gas
-    // via eth_call). We record the estimated on-chain compute gas of each (the
-    // cost it WOULD incur if invoked from within a transaction, e.g. by another
-    // contract) alongside the RPC round-trip latency:
+    // Both paths are read-only (external callers pay 0 gas via eth_call). We
+    // record the estimated on-chain compute gas of each (the cost it WOULD incur
+    // if invoked from within a transaction) alongside the RPC round-trip latency:
     //
-    //   'validate'              -- the CLIENT read path: fetch the subject's
-    //                              CERTIFICATE claims (getClaimIdsByTopic) and
-    //                              recompute + compare the digest off-chain
-    //                              (SHA-256). Trust (issuer accreditation) is
-    //                              checked client-side here.
-    //   'validate:onchain-view' -- the COMPOSITE on-chain view
-    //                              (CertificateVerifier.isCertifiedBy): a single
-    //                              call that consults the trusted-issuer registry
-    //                              AND the issuer's isClaimValid, enforcing
-    //                              accreditation as an on-chain invariant. Costs
-    //                              more gas than the plain read because it also
-    //                              walks the registry and verifies the signature.
+    //   'validate:onchain-view' -- the VERDICT: CertificateVerifier.certifyingIssuer
+    //                              takes the presented certificate's SHA-256 digest
+    //                              and, in one call, walks the trusted-issuer
+    //                              registry, finds the digest in an accredited
+    //                              issuer's signed certificate set, and checks the
+    //                              issuer's isClaimValid.
+    //   'validate:display-read' -- what the client additionally fetches to SHOW the
+    //                              certificate (course, grade): the subject's
+    //                              CERTIFICATE claims, decoded off-chain. It does
+    //                              not affect the verdict.
     //
-    // Reuse warm.identity, which holds a CERTIFICATE claim from the cold/warm
-    // loops; derive the "presented" digest from the actually-stored claim so the
-    // compare mirrors a genuine (matching) verification regardless of REPS.
+    // warm.identity holds a two-certificate set; the presented certificate is
+    // the one at the end of it.
     if (warm) {
-        const stored = await getClaimsByTopic(warm.identity, claimTopic);
-        const presentedDigest = stored.length
-            ? hash(ethers.toUtf8String(stored[0].data)) // what a verifier recomputes
-            : null;
+        const subject = await warm.identity.getAddress();
+        const topicId = BigInt(CERTIFICATE_TOPIC);
+        const presentedDigest = warm.entries.at(-1).digest;
+
+        const verifier = await ethers.deployContract(
+            'CertificateVerifier',
+            [await trustedIssuersRegistry.getAddress()],
+            deployerWallet
+        );
+        const issuer = await verifier.certifyingIssuer(subject, topicId, presentedDigest);
+        if (issuer !== issuerAddress) throw new Error('validation setup: digest not certified');
+
         await measureView(
-            'validate',
-            () => warm.identity.getClaimIdsByTopic.estimateGas(ethers.id(claimTopic)),
+            'validate:onchain-view',
+            () => verifier.certifyingIssuer.estimateGas(subject, topicId, presentedDigest),
+            async () => {
+                await verifier.certifyingIssuer(subject, topicId, presentedDigest);
+            },
+            { issuers: 1, certificates: warm.entries.length }
+        );
+        await measureView(
+            'validate:display-read',
+            () => warm.identity.getClaimIdsByTopic.estimateGas(CERTIFICATE_TOPIC),
             async () => {
                 const claims = await getClaimsByTopic(warm.identity, claimTopic);
-                // integrity check: recompute each stored certificate's digest and compare
-                claims.some(c => hash(ethers.toUtf8String(c.data)) === presentedDigest);
+                claims.flatMap(c => decodeCertificateSet(c.data));
             }
         );
-
-        // Composite on-chain view: deploy the verifier bound to the same
-        // trusted-issuer registry the claim issuer is accredited in, then
-        // estimate/exercise isCertifiedBy for a single accredited issuer,
-        // payload-bound to the actually-stored claim (mirrors the payload-bound
-        // case in test/verifier/certificate-verifier.test.js).
-        if (stored.length) {
-            const verifier = await ethers.deployContract(
-                'CertificateVerifier',
-                [await trustedIssuersRegistry.getAddress()],
-                deployerWallet
-            );
-            const subject = await warm.identity.getAddress();
-            const topicId = BigInt(ethers.id(claimTopic));
-            const expectedData = stored[0].data; // exact stored bytes => payload-bound
-            await measureView(
-                'validate:onchain-view',
-                () => verifier.isCertifiedBy.estimateGas(subject, topicId, expectedData),
-                async () => {
-                    await verifier.isCertifiedBy(subject, topicId, expectedData);
-                },
-                { issuers: 1 }
-            );
-        }
     }
 
     console.log('\nDone. Summarise eval/results/measure.csv into the paper tables.');

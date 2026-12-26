@@ -1,6 +1,6 @@
 import React from 'react';
 import { Image, StyleSheet, Text, Dimensions, View } from 'react-native';
-import { Modal, Portal } from 'react-native-paper';
+import { Button, Modal, Portal } from 'react-native-paper';
 import Images from '@/constants/images';
 import colors from '@/constants/colors';
 
@@ -13,7 +13,7 @@ const ValidationCheck = ({ label, passed }) => (
     </View>
 );
 
-const ValidatedModal = ({ visible, onDismiss, valid, result }) => {
+const ValidatedModal = ({ visible, onDismiss, valid, result, onSave = null }) => {
     const validatedImage = valid ? Images.validated : Images.invalid;
     const validatedText = valid ? 'Certificate validated with success!' : 'Certificate is invalid!';
     const checks = result?.checks || {};
@@ -32,6 +32,11 @@ const ValidatedModal = ({ visible, onDismiss, valid, result }) => {
                 {result?.issuer?.institutionID ? (
                     <Text style={styles.issuer}>Institution #{result.issuer.institutionID}</Text>
                 ) : null}
+                {onSave ? (
+                    <Button mode="contained" icon="content-save" onPress={onSave} style={styles.saveButton}>
+                        Save to My Certificates
+                    </Button>
+                ) : null}
             </Modal>
         </Portal>
     );
@@ -42,6 +47,10 @@ export default ValidatedModal;
 const windowWidth = Dimensions.get('window').width;
 
 const styles = StyleSheet.create({
+    saveButton: {
+        marginTop: 16,
+        borderRadius: 10,
+    },
     title: {
         fontSize: 28,
         fontFamily: 'Poppins-Bold',

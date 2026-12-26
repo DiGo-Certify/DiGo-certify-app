@@ -74,7 +74,7 @@ export const validateCertificateForm = form => {
     const errors = {};
 
     // Required fields validation
-    const requiredFields = ['registrationCode', 'courseID', 'grade', 'walletAddr'];
+    const requiredFields = ['walletAddr'];
     requiredFields.forEach(field => {
         const error = validateRequired(form[field], field);
         if (error) errors[field] = error;
@@ -84,16 +84,6 @@ export const validateCertificateForm = form => {
     if (form.walletAddr) {
         const walletError = validateWalletAddress(form.walletAddr);
         if (walletError) errors.walletAddr = walletError;
-    }
-
-    if (form.courseID) {
-        const courseIdError = validateNumber(form.courseID, 'Course ID');
-        if (courseIdError) errors.courseID = courseIdError;
-    }
-
-    if (form.registrationCode) {
-        const regCodeError = validateNumber(form.registrationCode, 'Registration Code');
-        if (regCodeError) errors.registrationCode = regCodeError;
     }
 
     if (form.certificateUri) {

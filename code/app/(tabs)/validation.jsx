@@ -16,13 +16,15 @@ import ValidatedModal from '@/components/ValidatedModal';
 import * as SecureStore from 'expo-secure-store';
 import { STORAGE_KEYS } from '@/constants/app';
 import { validateValidationForm } from '@/utils/validation';
-import { validateCertificate } from '@/services/blockchain';
+import { saveCertificate, validateCertificate } from '@/services/blockchain';
 
 const Validation = () => {
     const [valid, setValid] = useState(false);
     const [showModal, setShowModal] = useState(false);
     const [certificateLink, setCertificateLink] = useState('');
     const [content, setContent] = useState('');
+    const [salt, setSalt] = useState('');
+    const [ownWallet, setOwnWallet] = useState(null);
     const [userAddress, setUserAddress] = useState('');
     const [isAuthenticated, setIsAuthenticated] = useState(false);
     const [validationResult, setValidationResult] = useState(null);
@@ -33,6 +35,7 @@ const Validation = () => {
             const storedWallet = await SecureStore.getItemAsync(STORAGE_KEYS.WALLET);
             const userWallet = storedWallet ? JSON.parse(storedWallet) : null;
             setIsAuthenticated(!!(userWallet && userWallet.address));
+            setOwnWallet(userWallet?.address || null);
         };
         checkAuth();
     }, []);
@@ -68,13 +71,43 @@ const Validation = () => {
                 return;
             }
 
-            const result = await validateCertificate(userAddress, content || certificateLink);
+            const result = await validateCertificate(
+                userAddress,
+                content || certificateLink,
+                salt.trim() || null,
+                content ? 'file' : 'link'
+            );
             setValid(result.isValid);
             setValidationResult(result);
             setShowModal(true);
         } catch (error) {
             console.error(error);
             Alert.alert('Error', error.message || 'Validation failed');
+        }
+    };
+
+    // A student keeps their own certificates on the device (only salted digests
+    // are on-chain): offer to save one once it has validated for their wallet.
+    const canSave =
+        !!validationResult?.isValid && !!ownWallet && userAddress.toLowerCase() === ownWallet.toLowerCase();
+
+    const handleSave = async () => {
+        try {
+            const { reference, salt: certificateSalt, digest, kind } = validationResult.certificate;
+            await saveCertificate(ownWallet, {
+                kind,
+                reference,
+                name: kind === 'file' ? certificateLink : reference,
+                salt: certificateSalt,
+                digest,
+                issuer: validationResult.issuer?.institutionID
+                    ? `Institution #${validationResult.issuer.institutionID}`
+                    : validationResult.issuer?.address,
+            });
+            setShowModal(false);
+            Alert.alert('Saved', 'The certificate was added to My Certificates on this device.');
+        } catch (error) {
+            Alert.alert('Error', error.message || 'Could not save the certificate');
         }
     };
 
@@ -152,6 +185,13 @@ const Validation = () => {
                                     />
                                 }
                             />
+                            <FormField
+                                label="Certificate Salt"
+                                icon="key"
+                                value={salt}
+                                onChange={setSalt}
+                                placeholder="0x... (not needed if the link carries it)"
+                            />
                         </View>
                     </View>
                 }
@@ -172,6 +212,7 @@ const Validation = () => {
                 onDismiss={() => setShowModal(false)}
                 valid={valid}
                 result={validationResult}
+                onSave={canSave ? handleSave : null}
             />
         </>
     );

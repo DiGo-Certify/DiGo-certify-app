@@ -15,7 +15,8 @@ const CertificateCard = ({ certificate, onPress }) => {
         return Colors.primary;
     };
 
-    const statusColor = getStatusColor(certificate.grade);
+    // Validity is checked on-chain for every certificate kept on the device.
+    const statusColor = certificate.valid === false ? Colors.error || '#D32F2F' : getStatusColor(certificate.grade);
 
     return (
         <TouchableOpacity onPress={onPress} activeOpacity={0.7} style={{ marginBottom: 16 }}>
@@ -37,7 +38,11 @@ const CertificateCard = ({ certificate, onPress }) => {
                                 <Text style={styles.dateText}>{certificate.date || 'Issued Recently'}</Text>
                             </View>
                             {/* Verified Badge */}
-                            <MaterialCommunityIcons name="check-decagram" size={20} color={statusColor} />
+                            <MaterialCommunityIcons
+                                name={certificate.valid === false ? 'alert-decagram' : 'check-decagram'}
+                                size={20}
+                                color={statusColor}
+                            />
                         </View>
 
                         {/* Main Title */}
@@ -49,10 +54,12 @@ const CertificateCard = ({ certificate, onPress }) => {
                         <View style={styles.footer}>
                             <View style={styles.tagContainer}>
                                 <Text style={[styles.tagText, { color: Colors.darkGray }]}>
-                                    {certificate.grade || 'Certificate'}
+                                    {certificate.status || certificate.grade || 'Certificate'}
                                 </Text>
                             </View>
-                            <Text style={styles.idText}>#{certificate.registrationCode || certificate.id}</Text>
+                            <Text style={styles.idText}>
+                                #{certificate.registrationCode || `${String(certificate.id).slice(0, 10)}…`}
+                            </Text>
                         </View>
                     </View>
                 </View>

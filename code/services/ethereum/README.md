@@ -40,15 +40,17 @@ under `scripts/`:
 | Accredit an issuer (add to the trusted-issuer registry) | `addTrustedIssuer` (inside `deployClaimIssuer`) | per institution |
 | Create a student identity | `identities/deploy-identity.js` → `deployIdentity` | per student |
 | Authorise an issuer key on an identity | `claimIssuer/addKeyToIdentity.js` → `addKeyToIdentity` | per (student, issuer) |
-| Issue a certificate (add claims) | `claims/add-claim.js` → `addClaim` | per claim |
-| Update / revoke a certificate | `addClaim` again (emits `ClaimChanged`) | per correction |
-| Validate a certificate | `claims/getClaimsByTopic.js` + `utils/encryption/hash.js` | per verification |
+| Issue a certificate (add its salted digest to the institution's set) | `claims/certificateSet.js` + `claims/add-claim.js` → `addClaim` | per certificate |
+| Correct / revoke a certificate | rewrite the set with `addClaim` (or `removeClaim` for the last one) + `ClaimIssuer.revokeClaimBySignature` on the previous version | per correction / revocation |
+| Find the identities an institution certified | `claims/findCertifiedIdentities.js` (from `ClaimAdded` events) | when revoking without knowing the holder |
+| Validate a certificate | `CertificateVerifier.certifyingIssuer(identity, topic, saltedDigest)` | per verification |
 
 A claim is keyed by `claimId = keccak256(issuer, topic)`. Re-issuing the same
 `(issuer, topic)` overwrites the existing claim in place (emitting `ClaimChanged`)
 rather than adding a second one — this is the update/revocation path. Holding
 several claims of the *same* topic on one identity therefore requires distinct
-issuers.
+issuers. An institution therefore keeps all the certificates it issued to a
+student in its single `CERTIFICATE` claim, as a signed list of salted digests.
 
 ## Benchmarks (`eval/`)
 
@@ -75,8 +77,9 @@ meaningful against a network with real block times (a testnet or private net).
   by lookup). Useful as a lower-bound comparison for the identity + compliance
   layer.
 - **`sweeps.js`** — scalability sweeps: issuer-resolution cost as the
-  trusted-issuer registry grows, and `addClaim` gas + validation read latency as
-  the number of claims on one identity grows. Writes raw and summarised
+  trusted-issuer registry grows, `addClaim` gas and on-chain verification gas and
+  latency as the number of claims on one identity grows, and write and
+  verification gas as one institution's certificate set grows. Writes raw and summarised
   (median/p95/min/max) CSVs.
 - **`latency.js`** — end-to-end issuance and validation latency against a live
   network, intended for Sepolia (or a private net). Uses a single funded key.
@@ -94,7 +97,7 @@ REPS=30 ETH_USD=3000 npx hardhat run eval/baseline.js
 
 # Scalability sweeps (local)
 #   -> eval/results/sweep-*.csv (raw) + eval/results/sweep-*-summary.csv
-REPS=10 STEP=5 MAX_CLAIMS=30 npx hardhat run eval/sweeps.js
+REPS=10 STEP=5 MAX_CLAIMS=30 MAX_SET=20 npx hardhat run eval/sweeps.js
 
 # End-to-end latency on a live network (needs a funded key + RPC endpoint)
 SEPOLIA_RPC=<your-rpc-url> PRIVATE_KEY=<funded-sepolia-key> \
@@ -102,7 +105,8 @@ SEPOLIA_RPC=<your-rpc-url> PRIVATE_KEY=<funded-sepolia-key> \
 ```
 
 Common environment variables: `REPS` (samples per operation), `ETH_USD` (rate
-used for the cost columns), `STEP` / `MAX_ISSUERS` / `MAX_CLAIMS` (sweep sizes),
+used for the cost columns), `STEP` / `MAX_ISSUERS` / `MAX_CLAIMS` / `MAX_SET` /
+`SET_STEP` (sweep sizes), `SWEEPS=issuers,claims,set` (which sweeps to run),
 `CONFIRMATIONS` (confirmations to wait for in `latency.js`).
 
 All output CSVs share the schema
@@ -113,13 +117,31 @@ one row per run.
 
 - **Scripts append.** Each run appends to its CSV; archive or delete the old file
   first if you want a clean dataset.
-- **Cold vs. warm storage.** The first write to a storage slot is far more
-  expensive than a rewrite. `addClaim` on a new `(issuer, topic)` emits
-  `ClaimAdded` (cold); repeating it emits `ClaimChanged` (warm, the update path).
-  `measure.js` records both as `addClaim:cold` / `addClaim:warm`. It replicates
-  the on-chain `addClaim` call in a local `buildClaimTx` helper because
-  `scripts/claims/add-claim.js` returns the event args rather than the
-  transaction — keep the two in sync if `add-claim.js` changes.
+- **Certificate-set workload.** Each institution holds one `CERTIFICATE` claim per
+  student whose signed data is only the list of salted digests of its
+  certificates for that student, `abi.encode(bytes32[])`
+  (`scripts/claims/certificateSet.js`): no metadata or personal data is on-chain.
+  The eval scripts build and send it through `eval/lib/certificates.js`, which
+  salts digests as the app does under a fixed evaluation salt key — keep the two
+  in sync if the app's claim format changes.
+- **Certificate life cycle in `measure.js`.** The first write to a storage slot is
+  far more expensive than a rewrite. Operations recorded:
+  `addClaim:cold` (first certificate: new claim, set of one), `certificate:append`
+  (a second certificate from the same institution, set 1 → 2), `addClaim:warm`
+  (same-size rewrite, the claim write of a correction), `revokeClaimBySignature`
+  (revoking the replaced version), `certificate:correct` (the two together),
+  `certificate:revoke-one` (set 2 → 1 plus signature revocation) and
+  `certificate:revoke-last` (`removeClaim` plus signature revocation). Validation
+  is recorded as `validate:onchain-view` (`CertificateVerifier.certifyingIssuer`,
+  the verdict) and `validate:display-read` (the claims fetched to display it).
+- **Throughput workloads (`throughput.js`).** `WORKLOAD=issue` (first
+  certificates, one per fresh identity), `issue-next` (second certificates),
+  `update` (same-size rewrites; `addClaim` is an alias for earlier runs) and
+  `transfer`. `issue`/`issue-next` pre-create the identities in bulk with
+  `createIdentityWithManagementKeys`. To trial it locally, run `npx hardhat node`,
+  switch it to interval mining (`evm_setAutomine false`, `evm_setIntervalMining
+  1000`; an auto-mining node rejects the pipelined, out-of-order nonces) and use
+  `--network localhost`.
 - **Cold-loop signer cap.** `measure.js`'s `addClaim:cold` loop needs one funded
   signer per run and reserves signers 0–2, so it caps at 17 with Hardhat's default
   20 accounts (it logs a warning when it caps below `REPS`). Add
@@ -129,9 +151,15 @@ one row per run.
   beyond 50 issuers (`require(_trustedIssuers.length < 50)`), so `sweeps.js` clamps
   the registry sweep to 49.
 - **Claims-per-identity sweep.** Because `claimId = keccak256(issuer, topic)`, N
-  claims under one topic need N distinct issuers; the sweep deploys real
-  `ClaimIssuer` contracts, since `Identity.addClaim` validates external issuers
-  on-chain via `isClaimValid`.
+  claims under one topic need N distinct issuers (institutions); the sweep deploys
+  real `ClaimIssuer` contracts, since `Identity.addClaim` validates external
+  issuers on-chain via `isClaimValid`. Each is accredited and holds a certificate
+  set of one. The sweep records `certifyingIssuer` execution gas for the first
+  issuer's digest (found at once) and the last issuer's (every set scanned), and
+  the latency of the worst-case call.
+- **Certificate-set sweep.** `sweep-set*.csv` grows ONE institution's set on one
+  student from 1 to `MAX_SET` certificates, recording the gas of each rewrite and
+  the execution gas and latency of `certifyingIssuer` for the last digest.
 - **`deployFullTREXSuiteFixture` is local-only.** It fires some setup transactions
   without awaiting confirmation, which is fine on the auto-mining local net but
   races on a live network; `latency.js` therefore builds only what it needs and
