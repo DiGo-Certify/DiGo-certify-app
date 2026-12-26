@@ -1,8 +1,13 @@
 import { ethers } from 'ethers';
 import { CLAIM_TOPICS_OBJ } from '../../ethereum/scripts/claims/claimTopics';
-import hash from '../../ethereum/scripts/utils/encryption/hash';
+import {
+    certificateDigest,
+    certificateToken,
+    deriveSalt,
+    unsaltedDigest,
+} from '../../ethereum/scripts/claims/certificateSet';
 import { getCertificateVerifier } from '../contracts';
-import { getUserClaims, getUserIdentity } from '../identities';
+import { getUserIdentity } from '../identities';
 import { findInstitutionByIssuerAddress } from '../institutions';
 import { validateCertificate } from '../validation';
 
@@ -11,7 +16,6 @@ jest.mock('../contracts', () => ({
 }));
 
 jest.mock('../identities', () => ({
-    getUserClaims: jest.fn(),
     getUserIdentity: jest.fn(),
 }));
 
@@ -23,21 +27,17 @@ describe('validateCertificate', () => {
     const userAddress = '0x0000000000000000000000000000000000000001';
     const identityAddress = '0x0000000000000000000000000000000000000002';
     const issuerAddress = '0x0000000000000000000000000000000000000003';
-    const certificateReference = 'https://university.example/certificates/123';
-    const claimData = '0x7b226365727469666963617465446967657374223a226f6e2d636861696e227d';
-    const matchedClaim = {
-        issuer: issuerAddress,
-        topic: ethers.id(CLAIM_TOPICS_OBJ.CERTIFICATE),
-        data: claimData,
-        uri: hash(certificateReference),
-    };
+    const link = 'https://university.example/certificates/123';
+    const salt = deriveSalt(ethers.id('salt-key'), unsaltedDigest(link));
+    const digest = certificateDigest(link, salt);
+    const topic = ethers.id(CLAIM_TOPICS_OBJ.CERTIFICATE);
 
-    let isCertifiedBy;
+    let certifyingIssuer;
 
     beforeEach(() => {
         jest.clearAllMocks();
-        isCertifiedBy = jest.fn();
-        getCertificateVerifier.mockReturnValue({ isCertifiedBy });
+        certifyingIssuer = jest.fn();
+        getCertificateVerifier.mockReturnValue({ certifyingIssuer });
         getUserIdentity.mockResolvedValue({ getAddress: jest.fn().mockResolvedValue(identityAddress) });
         findInstitutionByIssuerAddress.mockReturnValue({
             institutionID: 'university',
@@ -45,43 +45,57 @@ describe('validateCertificate', () => {
         });
     });
 
-    it('accepts a digest-matched claim when the on-chain verifier approves it', async () => {
-        getUserClaims.mockResolvedValue([matchedClaim]);
-        isCertifiedBy.mockResolvedValue(true);
+    it('sends only the salted digest of a link carrying its salt to the on-chain verifier', async () => {
+        certifyingIssuer.mockResolvedValue(issuerAddress);
 
-        const result = await validateCertificate(userAddress, certificateReference);
+        const result = await validateCertificate(userAddress, certificateToken(link, salt));
 
+        expect(certifyingIssuer).toHaveBeenCalledWith(identityAddress, topic, digest);
         expect(result.isValid).toBe(true);
-        expect(result.checks).toEqual({
-            digestMatch: true,
-            onChainVerified: true,
-        });
-        expect(isCertifiedBy).toHaveBeenCalledWith(identityAddress, ethers.id(CLAIM_TOPICS_OBJ.CERTIFICATE), claimData);
+        expect(result.checks).toEqual({ digestMatch: true, onChainVerified: true });
+        expect(result.issuer).toEqual({ institutionID: 'university', address: issuerAddress });
+        expect(result.certificate).toEqual({ reference: link, salt, digest, kind: 'link' });
     });
 
-    it('rejects a digest mismatch without calling the verifier', async () => {
-        getUserClaims.mockResolvedValue([{ ...matchedClaim, uri: hash('different-reference') }]);
+    it('accepts the salt as a separate argument (e.g. for a file)', async () => {
+        certifyingIssuer.mockResolvedValue(issuerAddress);
 
-        const result = await validateCertificate(userAddress, certificateReference);
+        const result = await validateCertificate(userAddress, link, salt);
 
-        expect(result.isValid).toBe(false);
-        expect(result.checks).toEqual({
-            digestMatch: false,
-            onChainVerified: false,
-        });
-        expect(isCertifiedBy).not.toHaveBeenCalled();
+        expect(certifyingIssuer).toHaveBeenCalledWith(identityAddress, topic, digest);
+        expect(result.isValid).toBe(true);
     });
 
-    it('rejects the certificate when the on-chain verifier rejects the matched claim', async () => {
-        getUserClaims.mockResolvedValue([matchedClaim]);
-        isCertifiedBy.mockResolvedValue(false);
+    it('validates a file from its bytes and a separate salt', async () => {
+        certifyingIssuer.mockResolvedValue(issuerAddress);
+        const base64 = ethers.encodeBase64(ethers.toUtf8Bytes('%PDF-1.7 certificate'));
 
-        const result = await validateCertificate(userAddress, certificateReference);
+        await validateCertificate(userAddress, base64, salt, 'file');
+
+        expect(certifyingIssuer).toHaveBeenCalledWith(identityAddress, topic, certificateDigest(base64, salt, 'file'));
+    });
+
+    it('rejects the certificate when no accredited issuer lists its digest', async () => {
+        certifyingIssuer.mockResolvedValue(ethers.ZeroAddress);
+
+        const result = await validateCertificate(userAddress, certificateToken('https://attacker.example/forged', salt));
 
         expect(result.isValid).toBe(false);
-        expect(result.checks).toEqual({
-            digestMatch: true,
-            onChainVerified: false,
-        });
+        expect(result.checks).toEqual({ digestMatch: false, onChainVerified: false });
+    });
+
+    it('asks for the salt instead of calling the verifier when it is missing', async () => {
+        const result = await validateCertificate(userAddress, link);
+
+        expect(result.isValid).toBe(false);
+        expect(result.reason).toMatch('salt is missing');
+        expect(certifyingIssuer).not.toHaveBeenCalled();
+    });
+
+    it('rejects a request with no certificate without calling the verifier', async () => {
+        const result = await validateCertificate(userAddress, '');
+
+        expect(result.isValid).toBe(false);
+        expect(certifyingIssuer).not.toHaveBeenCalled();
     });
 });

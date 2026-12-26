@@ -24,6 +24,11 @@ import "../registry/interface/ITrustedIssuersRegistry.sol";
  * authoritative verdict via a single eth_call and need not trust any off-chain
  * client -- addressing the concern that accreditation could be enforced only in
  * client code and bypassed by calling the identity contract directly.
+ *
+ * For certificates, isCertificateValid / certifyingIssuer additionally bind the
+ * verdict to a presented document: they take its salted SHA-256 digest and
+ * check, on chain, that it is listed in the issuer's signed certificate-set
+ * claim data.
  */
 contract CertificateVerifier {
     /// @dev The trusted-issuer registry that defines which issuers are accredited.
@@ -90,5 +95,99 @@ contract CertificateVerifier {
         }
 
         return false;
+    }
+
+    /**
+     * @dev Returns true iff `subject` holds a certificate-set claim for `topic`,
+     * signed by a currently accredited issuer and accepted by its isClaimValid,
+     * whose signed data lists `digest`. See certifyingIssuer.
+     *
+     * @param subject the identity that should hold the certificate
+     * @param topic   the certificate claim topic
+     * @param digest  salted SHA-256 digest of the presented certificate
+     */
+    function isCertificateValid(
+        IIdentity subject,
+        uint256 topic,
+        bytes32 digest
+    ) external view returns (bool) {
+        return certifyingIssuer(subject, topic, digest) != address(0);
+    }
+
+    /**
+     * @dev Returns the accredited issuer whose certificate-set claim on
+     * `subject` lists `digest`, or address(0) if there is none.
+     *
+     * Certificate-set claim data is abi.encode(bytes32[] digests): the salted
+     * digests of every certificate the issuer granted to the subject, and
+     * nothing else. The digest of the presented document is matched here,
+     * on-chain, against the
+     * signed data, so the binding between document and claim does not depend on
+     * the client. The claim's unsigned `uri` field is never consulted.
+     *
+     * Malformed claim data is decoded through an external self-call wrapped in
+     * try/catch: it makes that claim certify nothing, instead of reverting the
+     * whole verification and blocking the subject's certificates from other
+     * issuers.
+     */
+    function certifyingIssuer(
+        IIdentity subject,
+        uint256 topic,
+        bytes32 digest
+    ) public view returns (address) {
+        if (address(subject) == address(0)) {
+            return address(0);
+        }
+
+        IClaimIssuer[] memory trustedIssuers =
+            trustedIssuersRegistry.getTrustedIssuersForClaimTopic(topic);
+
+        for (uint256 i = 0; i < trustedIssuers.length; i++) {
+            bytes32 claimId = keccak256(abi.encode(trustedIssuers[i], topic));
+
+            (uint256 foundTopic, , address issuer, bytes memory sig, bytes memory data, ) =
+                subject.getClaim(claimId);
+
+            if (foundTopic != topic) {
+                continue; // no claim from this accredited issuer for the topic
+            }
+
+            bytes32[] memory digests;
+            try this.decodeDigests(data) returns (bytes32[] memory decoded) {
+                digests = decoded;
+            } catch {
+                continue; // malformed set: certifies nothing
+            }
+
+            bool listed = false;
+            for (uint256 j = 0; j < digests.length; j++) {
+                if (digests[j] == digest) {
+                    listed = true;
+                    break;
+                }
+            }
+            if (!listed) {
+                continue;
+            }
+
+            try IClaimIssuer(issuer).isClaimValid(subject, topic, sig, data) returns (bool valid) {
+                if (valid) {
+                    return issuer;
+                }
+            } catch {
+                continue;
+            }
+        }
+
+        return address(0);
+    }
+
+    /**
+     * @dev Decodes the digest list of certificate-set claim data. External so
+     * that certifyingIssuer can call it through try/catch; reverts on
+     * malformed input.
+     */
+    function decodeDigests(bytes calldata data) external pure returns (bytes32[] memory digests) {
+        digests = abi.decode(data, (bytes32[]));
     }
 }

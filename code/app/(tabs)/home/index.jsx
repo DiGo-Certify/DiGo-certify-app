@@ -8,12 +8,16 @@ import { ethers } from 'ethers';
 import Background from '@/components/Background';
 import Colors from '@/constants/colors';
 import PrivateKeyModal from './components/privateKeyModal';
-import PasswordModal from './components/certificateModal';
+import CertificateDetailsModal from './components/certificateModal';
 import CertificateCard from './components/CertificateCard';
 import EmptyState from './components/EmptyState';
 
 import * as SecureStore from 'expo-secure-store';
-import { authorizeAccreditedIssuersForWallet, getCertificatesForWallet } from '@/services/blockchain';
+import {
+    authorizeAccreditedIssuersForWallet,
+    getCertificatesForWallet,
+    removeStoredCertificate,
+} from '@/services/blockchain';
 import { STORAGE_KEYS } from '@/constants/app';
 
 // Action types
@@ -118,6 +122,20 @@ const HomeScreen = () => {
         }
     };
 
+    const handleRemoveCertificate = async certificate => {
+        try {
+            const storedWallet = await SecureStore.getItemAsync(STORAGE_KEYS.WALLET);
+            const walletData = storedWallet ? JSON.parse(storedWallet) : null;
+            if (walletData?.address) {
+                await removeStoredCertificate(walletData.address, certificate.id);
+            }
+            toggleModal('certificate', false);
+            fetchCertificates();
+        } catch (error) {
+            Alert.alert('Error', error.message);
+        }
+    };
+
     const filteredCertificates = state.certificates.filter(cert =>
         (cert.title || '').toLowerCase().includes(state.searchQuery.toLowerCase())
     );
@@ -174,7 +192,7 @@ const HomeScreen = () => {
                             ListEmptyComponent={
                                 <EmptyState
                                     title="No Certificates"
-                                    message="You haven't received any digital credentials yet."
+                                    message="Validate a certificate you received from your institution and save it to keep it here."
                                 />
                             }
                             showsVerticalScrollIndicator={false}
@@ -191,10 +209,11 @@ const HomeScreen = () => {
                         onChangePrivateKey={setPrivateKey}
                         onSubmitPrivateKey={handleActivateIdentity}
                     />
-                    <PasswordModal
+                    <CertificateDetailsModal
                         visible={state.modals.certificate}
                         onDismiss={() => toggleModal('certificate', false)}
-                        encryptedURI={selectedCertificate?.encryptedReference || ''}
+                        certificate={selectedCertificate}
+                        onRemove={handleRemoveCertificate}
                     />
                 </View>
             }

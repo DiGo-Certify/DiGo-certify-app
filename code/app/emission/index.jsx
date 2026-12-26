@@ -67,11 +67,6 @@ const EmissionScreen = () => {
             return;
         }
 
-        if ((form.certificateUri || fileInfo) && !form.password) {
-            Alert.alert('Error', 'Password is required for certificate encryption');
-            return;
-        }
-
         const success = await emitCertificate();
         if (success) {
             router.back();
@@ -128,47 +123,6 @@ const EmissionScreen = () => {
 
                         <View style={styles.section}>
                             <Text variant="titleLarge" style={styles.sectionTitle}>
-                                Academic Information
-                            </Text>
-
-                            <FormField
-                                label="Course ID"
-                                value={form.courseID}
-                                onChange={text => setField('courseID', text)}
-                                icon="school"
-                                error={fieldErrors.courseID}
-                                required
-                                keyboardType="numeric"
-                                placeholder="e.g., 123"
-                                helperText="Unique identifier for the course"
-                            />
-
-                            <FormField
-                                label="Grade/Degree Level"
-                                value={form.grade}
-                                onChange={text => setField('grade', text)}
-                                icon="trophy"
-                                error={fieldErrors.grade}
-                                required
-                                placeholder="e.g., Licenciado, Mestre, Doutor"
-                                helperText="Academic degree or grade level"
-                            />
-
-                            <FormField
-                                label="Registration Code"
-                                value={form.registrationCode}
-                                onChange={text => setField('registrationCode', text)}
-                                icon="card-text"
-                                error={fieldErrors.registrationCode}
-                                required
-                                keyboardType="numeric"
-                                placeholder="e.g., 456789"
-                                helperText="Certificate registration number"
-                            />
-                        </View>
-
-                        <View style={styles.section}>
-                            <Text variant="titleLarge" style={styles.sectionTitle}>
                                 Certificate Information
                             </Text>
 
@@ -211,15 +165,19 @@ const EmissionScreen = () => {
                             </View>
 
                             <FormField
-                                label="Encryption Password"
-                                value={form.password}
-                                onChange={text => setField('password', text)}
-                                icon="lock"
-                                required
-                                secureTextEntry
-                                placeholder="Enter encryption password"
-                                helperText="Password to encrypt the certificate data"
+                                label="Corrects Certificate (optional)"
+                                value={form.replaces}
+                                onChange={text => setField('replaces', text)}
+                                icon="file-replace"
+                                autoCapitalize="none"
+                                placeholder="Link with salt, or unsalted digest 0x..."
+                                helperText="Only for a correction: the certificate this one replaces"
                             />
+
+                            <Text variant="bodyMedium" style={styles.fileHint}>
+                                Course, grade and other details stay in the certificate itself: only a
+                                salted digest is recorded on-chain.
+                            </Text>
                         </View>
 
                         {error && (

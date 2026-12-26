@@ -26,7 +26,14 @@ echo "[*] Deriving $PREFUND_COUNT prefunded accounts from the mnemonic ..."
     node eval/consortium/besu/derive-accounts.js ) > "$here/alloc.json"
 
 # 2. Assemble the generate-blockchain-config input.
-req_timeout=$(( BLOCK_PERIOD * 2 )); [[ $req_timeout -lt 4 ]] && req_timeout=4
+# QBFT round timeout: REQUEST_TIMEOUT if set, else 2x the block period (min 4 s).
+# On small validators, full blocks can take longer than 4 s to build and import;
+# a longer timeout avoids the round changes that can deadlock Besu's QBFT.
+if [[ -n "${REQUEST_TIMEOUT:-}" ]]; then
+    req_timeout="$REQUEST_TIMEOUT"
+else
+    req_timeout=$(( BLOCK_PERIOD * 2 )); [[ $req_timeout -lt 4 ]] && req_timeout=4
+fi
 cat > "$here/qbft-config.json" <<JSON
 {
   "genesis": {

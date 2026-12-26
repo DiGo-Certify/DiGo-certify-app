@@ -1,6 +1,6 @@
 // Custom hook for certificate emission
 import { useReducer, useCallback } from 'react';
-import { Alert } from 'react-native';
+import { Alert, Share } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { issueCertificate } from '@/services/blockchain';
 import { STORAGE_KEYS } from '@/constants/app';
@@ -15,12 +15,9 @@ const ACTIONS = {
 
 const initialState = {
     form: {
-        registrationCode: '',
-        courseID: '',
-        grade: '',
         walletAddr: '',
         certificateUri: '',
-        password: '',
+        replaces: '',
     },
     fileInfo: null,
     isLoading: false,
@@ -63,12 +60,8 @@ function emissionReducer(state, action) {
 
 // Validation functions
 const validateForm = (form, fileInfo) => {
-    if (!form.registrationCode || !form.courseID || !form.grade || !form.walletAddr) {
+    if (!form.walletAddr) {
         throw new Error('Please fill in all required fields.');
-    }
-
-    if (isNaN(form.courseID) || isNaN(form.registrationCode)) {
-        throw new Error('Course ID and Registration Code must be numbers.');
     }
 
     if (!form.walletAddr.startsWith('0x')) {
@@ -80,16 +73,25 @@ const validateForm = (form, fileInfo) => {
     }
 };
 
-const confirmCertificateReplacement = () =>
+// What the student must receive with the certificate: for a link, the link with
+// its salt; for a file, the file and its salt. Only the salted digest is on-chain.
+function deliveryMessage(result, fileInfo) {
+    return result.token
+        ? `Certificate link for the student (keep the salt fragment):\n${result.token}`
+        : `Salt for the student's file "${fileInfo?.name || 'certificate'}":\n${result.salt}`;
+}
+
+const showDelivery = (result, fileInfo) =>
     new Promise(resolve => {
+        const message = deliveryMessage(result, fileInfo);
         Alert.alert(
-            'Certificate Already Exists',
-            'This institution already issued a certificate for this student. Replace the existing certificate?',
+            result.alreadyIssued ? 'Already Issued' : 'Certificate Issued',
+            `${result.alreadyIssued ? 'This certificate is already on the student identity; nothing was written.\n\n' : ''}${message}`,
             [
-                { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
-                { text: 'Replace', style: 'destructive', onPress: () => resolve(true) },
+                { text: 'Share', onPress: () => Share.share({ message }).finally(() => resolve()) },
+                { text: 'Done', onPress: () => resolve() },
             ],
-            { cancelable: true, onDismiss: () => resolve(false) }
+            { cancelable: true, onDismiss: () => resolve() }
         );
     });
 
@@ -114,34 +116,16 @@ export const useCertificateEmission = () => {
             const storedWallet = await SecureStore.getItemAsync(STORAGE_KEYS.WALLET);
             const issuerWallet = storedWallet ? JSON.parse(storedWallet) : null;
             const certificateReference = state.fileInfo?.fileContents || state.form.certificateUri;
-            const certificate = {
+            const result = await issueCertificate({
                 issuerWallet,
                 receiverWalletAddress: state.form.walletAddr,
-                registrationCode: state.form.registrationCode,
-                courseID: state.form.courseID,
-                grade: state.form.grade,
                 certificateReference,
-                password: state.form.password,
-            };
-
-            try {
-                await issueCertificate(certificate);
-            } catch (error) {
-                if (error.code !== 'CERTIFICATE_EXISTS') {
-                    throw error;
-                }
-
-                const shouldReplace = await confirmCertificateReplacement();
-                if (!shouldReplace) {
-                    dispatch({ type: ACTIONS.SET_LOADING, payload: false });
-                    return false;
-                }
-
-                await issueCertificate({ ...certificate, replaceExisting: true });
-            }
+                kind: state.fileInfo ? 'file' : 'link',
+                replaces: state.form.replaces.trim() || null,
+            });
 
             dispatch({ type: ACTIONS.SET_LOADING, payload: false });
-            Alert.alert('Success', 'Certificate emitted successfully.');
+            await showDelivery(result, state.fileInfo);
             dispatch({ type: ACTIONS.RESET });
 
             return true;
