@@ -15,7 +15,7 @@ const failedChecks = {
  * Validate a presented certificate for a student.
  *
  * The client only computes the certificate's salted SHA-256 digest, from the
- * certificate and its salt (carried in a link as "#digo-salt=0x...", or given
+ * certificate and its salt (carried in a link as "#certify-salt=0x...", or given
  * separately for a file). CertificateVerifier.certifyingIssuer then decides
  * on-chain, in one read-only call, whether a currently accredited institution's
  * signed certificate set on the student's identity lists that digest.

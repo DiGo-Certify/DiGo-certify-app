@@ -23,7 +23,7 @@ const hash = require('../utils/encryption/hash');
  *   digest = SHA-256(salt || d)              what goes on-chain
  *
  * The student receives the certificate together with its salt (for a link, as
- * a "#digo-salt=0x..." fragment; see certificateToken). Without the salt, a
+ * a "#certify-salt=0x..." fragment; see certificateToken). Without the salt, a
  * guessable reference cannot be tested against the chain. Because the salt is
  * derived from d with K, the institution never stores salts: from an unsalted
  * digest alone it can recompute the on-chain digest, to re-issue a lost
@@ -33,7 +33,7 @@ const hash = require('../utils/encryption/hash');
  */
 
 const SET_TYPES = ['bytes32[]'];
-const SALT_FRAGMENT = '#digo-salt=';
+const SALT_FRAGMENT = '#certify-salt=';
 const HEX32 = /^0x[0-9a-fA-F]{64}$/;
 
 /** True if `value` is a 0x-prefixed 32-byte hex string. */
@@ -82,7 +82,7 @@ function certificateToken(link, salt) {
 
 /**
  * Split what a holder presents into { reference, salt }. A link may carry its
- * salt as a "#digo-salt=0x..." fragment; otherwise the salt comes from the
+ * salt as a "#certify-salt=0x..." fragment; otherwise the salt comes from the
  * separate `salt` argument (e.g. for a file). Returns salt null if none.
  */
 function parseCertificateInput(input, salt = null) {

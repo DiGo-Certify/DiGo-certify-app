@@ -114,7 +114,7 @@ describe('certificate issuance and revocation with salted digests', () => {
             digest: digestFor(LINK2),
             salt: saltFor(LINK2),
             unsaltedDigest: unsaltedDigest(LINK2),
-            token: `${LINK2}#digo-salt=${saltFor(LINK2)}`,
+            token: `${LINK2}#certify-salt=${saltFor(LINK2)}`,
             alreadyIssued: false,
         });
         expect(revokeClaimBySignature).not.toHaveBeenCalled();
@@ -150,7 +150,7 @@ describe('certificate issuance and revocation with salted digests', () => {
     it('revokes a certificate presented with its salt', async () => {
         setUp([digestFor(LINK1), digestFor(LINK2)]);
         await revokeCertificate({
-            issuerWallet, receiverWalletAddress: studentAddress, certificate: `${LINK1}#digo-salt=${saltFor(LINK1)}`,
+            issuerWallet, receiverWalletAddress: studentAddress, certificate: `${LINK1}#certify-salt=${saltFor(LINK1)}`,
         });
 
         expect(writtenDigests()).toEqual([digestFor(LINK2)]);

@@ -121,7 +121,7 @@ export async function issueCertificate({
  * Revoke one certificate the institution issued.
  *
  * `certificate` may be:
- *  - the certificate with its salt (a link carrying "#digo-salt=0x...", or a
+ *  - the certificate with its salt (a link carrying "#certify-salt=0x...", or a
  *    link / file with `salt`; for a file, pass kind 'file' and its base64);
  *  - the certificate without its salt: the salt is recomputed with the
  *    institution's salt keys;

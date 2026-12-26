@@ -39,7 +39,7 @@ describe('salted certificate digests', () => {
     it('carries the salt in a link token and parses it back', () => {
         const salt = deriveSalt(K1, unsaltedDigest(LINK));
         const token = certificateToken(LINK, salt);
-        expect(token).toBe(`${LINK}#digo-salt=${salt}`);
+        expect(token).toBe(`${LINK}#certify-salt=${salt}`);
         expect(parseCertificateInput(token)).toEqual({ reference: LINK, salt });
     });
 
