@@ -22,6 +22,7 @@ const { deployIssuerIdentity } = require('../../scripts/claimIssuer/deploy-issue
 const { deployClaimIssuer } = require('../../scripts/claimIssuer/deploy-claim-issuer');
 const { deployIdentity } = require('../../scripts/identities/deploy-identity');
 const { addKeyToIdentity } = require('../../scripts/claimIssuer/addKeyToIdentity');
+const { addClaim } = require('../../scripts/claims/add-claim');
 const { CLAIM_TOPICS, CLAIM_TOPICS_OBJ } = require('../../scripts/claims/claimTopics');
 const {
     certificateDigest,
@@ -163,6 +164,24 @@ describe('Certificate-set claims — on-chain digest verification', () => {
         expect(replayReverted).to.equal(true);
         expect(await verifier.isCertificateValid(aliceAddress, TOPIC, D1)).to.equal(false);
         expect(await verifier.isCertificateValid(aliceAddress, TOPIC, D2)).to.equal(true);
+    });
+
+    it('explains why an identical certificate set cannot be issued again after revocation', async () => {
+        const { alice, issuerWallet, issuer, issuerAddress, trustedIssuersRegistry } = await setup();
+        const old = await writeSet(alice, issuerWallet, issuerAddress, [D1]);
+        await (await alice.connect(issuerWallet).removeClaim(claimIdOf(issuerAddress))).wait();
+        await (await issuer.connect(issuerWallet).revokeClaimBySignature(old.signature)).wait();
+
+        const issue = digest => addClaim(
+            trustedIssuersRegistry, alice, issuer, issuerWallet, CLAIM_TOPICS_OBJ.CERTIFICATE,
+            ethers.getBytes(encodeCertificateSet([digest])), 1, '', undefined, { checkRevocation: true }
+        );
+        await issue(D1).then(
+            () => expect.fail('Expected reissuing the revoked set to fail'),
+            error => expect(error.message).to.include('This exact certificate set was revoked')
+        );
+        await issue(D2);
+        expect(decodeCertificateSet((await alice.getClaim(claimIdOf(issuerAddress))).data)).to.deep.equal([D2]);
     });
 
     it('cannot block replay of an older set for an identity-proxy institution (documented limitation)', async () => {

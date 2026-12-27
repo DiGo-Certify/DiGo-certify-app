@@ -2,15 +2,8 @@ const { ethers } = require('ethers');
 const {
     contracts: { Identity }
 } = require('@onchain-id/solidity');
-const { useRpcProvider } = require('../utils/useRpcProvider');
-const config = require('../../../config/loadConfig');
-
-async function getIdentity(address, identityFactory, signer = undefined) {
+async function getIdentity(address, identityFactory, signer = identityFactory.runner) {
     try {
-        if (signer === undefined) {
-            signer = useRpcProvider(config.url, config.deployer.privateKey);
-        }
-
         console.log('[!] Getting identity for wallet with address:', address);
         const identity = await identityFactory.getIdentity(address);
 

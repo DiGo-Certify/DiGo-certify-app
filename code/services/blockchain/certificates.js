@@ -265,7 +265,9 @@ async function writeCertificateSet(identity, institution, claimIssuerWallet, dig
         CLAIM_TOPICS_OBJ.CERTIFICATE,
         ethers.getBytes(encodeCertificateSet(digests)),
         1,
-        ''
+        '',
+        undefined,
+        { checkRevocation: true }
     );
 }
 
