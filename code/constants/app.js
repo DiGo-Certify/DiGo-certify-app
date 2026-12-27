@@ -21,8 +21,7 @@ export const ROUTES = {
 
 export const STORAGE_KEYS = {
     USER_INFO: 'user_info',
-    WALLET: 'wallet',
-    USER_TYPE: 'user_type',
+    SIGNING_WALLET: 'wallet',
 };
 
 export const VALIDATION_MESSAGES = {

@@ -7,18 +7,17 @@ import { ethers } from 'ethers';
 // UI Components
 import Background from '@/components/Background';
 import Colors from '@/constants/colors';
-import PrivateKeyModal from './components/privateKeyModal';
-import CertificateDetailsModal from './components/certificateModal';
-import CertificateCard from './components/CertificateCard';
-import EmptyState from './components/EmptyState';
+import PrivateKeyModal from '@/components/home/privateKeyModal';
+import CertificateDetailsModal from '@/components/home/certificateModal';
+import CertificateCard from '@/components/home/CertificateCard';
+import EmptyState from '@/components/home/EmptyState';
 
-import * as SecureStore from 'expo-secure-store';
+import { useSession } from '@/contexts/SessionContext';
 import {
     authorizeAccreditedIssuersForWallet,
     getCertificatesForWallet,
     removeStoredCertificate,
 } from '@/services/blockchain';
-import { STORAGE_KEYS } from '@/constants/app';
 
 // Action types
 const ACTIONS = {
@@ -40,7 +39,7 @@ const initialState = {
     },
 };
 
-function reducer(state, action) {
+function reduce(state, action) {
     switch (action.type) {
         case ACTIONS.SET_SEARCH:
             return { ...state, searchQuery: action.payload };
@@ -63,25 +62,17 @@ function reducer(state, action) {
     }
 }
 
-const HomeScreen = () => {
-    const [state, dispatch] = useReducer(reducer, initialState);
+const Home = ({ address, saveSigningWallet }) => {
+    const [state, dispatch] = useReducer(reduce, initialState);
 
     const [privateKey, setPrivateKey] = useState('');
+    const [isActivating, setIsActivating] = useState(false);
     const [selectedCertificate, setSelectedCertificate] = useState(null);
 
     const fetchCertificates = useCallback(async () => {
         dispatch({ type: ACTIONS.SET_LOADING, value: true });
         try {
-            const storedWallet = await SecureStore.getItemAsync(STORAGE_KEYS.WALLET);
-            const walletData = storedWallet ? JSON.parse(storedWallet) : null;
-            const userAddress = walletData?.address;
-
-            if (!userAddress) {
-                dispatch({ type: ACTIONS.SET_CERTIFICATES, payload: [] });
-                return;
-            }
-
-            const certificates = await getCertificatesForWallet(userAddress);
+            const certificates = address ? await getCertificatesForWallet(address) : [];
             dispatch({ type: ACTIONS.SET_CERTIFICATES, payload: certificates });
         } catch (error) {
             if (error.message?.includes('Identity not found')) {
@@ -93,7 +84,7 @@ const HomeScreen = () => {
         } finally {
             dispatch({ type: ACTIONS.SET_LOADING, value: false });
         }
-    }, []);
+    }, [address]);
 
     useFocusEffect(
         useCallback(() => {
@@ -108,26 +99,36 @@ const HomeScreen = () => {
     };
 
     const handleActivateIdentity = async () => {
+        let wallet;
         try {
-            const wallet = new ethers.Wallet(privateKey.trim());
-            const walletData = { address: wallet.address, privateKey: privateKey.trim() };
-            await SecureStore.setItemAsync(STORAGE_KEYS.WALLET, JSON.stringify(walletData));
-            await authorizeAccreditedIssuersForWallet(walletData);
+            wallet = new ethers.Wallet(privateKey.trim());
+        } catch {
+            Alert.alert('Invalid Private Key', 'Enter a valid Ethereum private key.');
+            return;
+        }
+
+        const signingWallet = { address: wallet.address, privateKey: wallet.privateKey };
+        setIsActivating(true);
+        try {
+            await authorizeAccreditedIssuersForWallet(signingWallet);
+            await saveSigningWallet(signingWallet);
             setPrivateKey('');
             toggleModal('privateKey', false);
             Alert.alert('Identity Ready', 'Your identity is active and accredited issuers can write certificate claims.');
-            fetchCertificates();
+            if (signingWallet.address.toLowerCase() === address?.toLowerCase()) {
+                fetchCertificates();
+            }
         } catch (error) {
             Alert.alert('Identity Setup Failed', error.message);
+        } finally {
+            setIsActivating(false);
         }
     };
 
     const handleRemoveCertificate = async certificate => {
         try {
-            const storedWallet = await SecureStore.getItemAsync(STORAGE_KEYS.WALLET);
-            const walletData = storedWallet ? JSON.parse(storedWallet) : null;
-            if (walletData?.address) {
-                await removeStoredCertificate(walletData.address, certificate.id);
+            if (address) {
+                await removeStoredCertificate(address, certificate.id);
             }
             toggleModal('certificate', false);
             fetchCertificates();
@@ -152,6 +153,7 @@ const HomeScreen = () => {
                         </View>
                         <Appbar.Action
                             icon="key-plus"
+                            accessibilityLabel="Import signing wallet"
                             style={{ backgroundColor: Colors.green }}
                             color={Colors.black}
                             onPress={() => toggleModal('privateKey', true)}
@@ -204,10 +206,16 @@ const HomeScreen = () => {
 
                     <PrivateKeyModal
                         visible={state.modals.privateKey}
-                        onDismiss={() => toggleModal('privateKey', false)}
+                        onDismiss={() => {
+                            if (!isActivating) {
+                                setPrivateKey('');
+                                toggleModal('privateKey', false);
+                            }
+                        }}
                         privateKey={privateKey}
                         onChangePrivateKey={setPrivateKey}
                         onSubmitPrivateKey={handleActivateIdentity}
+                        isActivating={isActivating}
                     />
                     <CertificateDetailsModal
                         visible={state.modals.certificate}
@@ -220,6 +228,11 @@ const HomeScreen = () => {
         />
     );
 };
+
+function HomeScreen() {
+    const { certificateAddress, saveSigningWallet } = useSession();
+    return <Home key={certificateAddress} address={certificateAddress} saveSigningWallet={saveSigningWallet} />;
+}
 
 const styles = StyleSheet.create({
     headerContainer: {

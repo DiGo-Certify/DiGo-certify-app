@@ -1,28 +1,14 @@
-import React, { useEffect } from 'react';
-import { router } from 'expo-router';
+import React from 'react';
+import { Redirect, router } from 'expo-router';
 import { ActivityIndicator, Button, Dialog, Portal, Text } from 'react-native-paper';
 import { View, StyleSheet } from 'react-native';
 import Colors from '@/constants/colors';
-import { ROUTES, USER_TYPES } from '@/constants/app';
+import { ROUTES } from '@/constants/app';
 import { useSession } from '@/contexts/SessionContext';
-import { useWalletConnectionManager } from '@/hooks/useWalletConnectionManager';
 import InitialScreen from './initial-screen';
 
 function App() {
-    const { isAuthenticated, hasWallet, userInfo, isLoading, error, resetError, setUserType } = useSession();
-    const { isConnected, address, connectWallet } = useWalletConnectionManager();
-
-    useEffect(() => {
-        if (isAuthenticated && hasWallet && userInfo) {
-            router.replace(ROUTES.PROFILE);
-        }
-    }, [isAuthenticated, hasWallet, userInfo]);
-
-    useEffect(() => {
-        if (isConnected && address && !userInfo) {
-            router.replace('/profile-setup');
-        }
-    }, [isConnected, address, userInfo]);
+    const { isGuest, userInfo, isLoading, error, resetError, connectWallet } = useSession();
 
     if (isLoading) {
         return (
@@ -50,14 +36,13 @@ function App() {
         );
     }
 
-    const handleGuest = async () => {
-        await setUserType({ type: USER_TYPES.GUEST });
-        router.push('/validation');
-    };
+    if (!isGuest) {
+        return <Redirect href={userInfo ? ROUTES.PROFILE : ROUTES.PROFILE_SETUP} />;
+    }
 
     return (
         <View style={styles.container}>
-            <InitialScreen onConnect={connectWallet} onGuest={handleGuest} />
+            <InitialScreen onConnect={connectWallet} onGuest={() => router.push(ROUTES.VALIDATION)} />
         </View>
     );
 }

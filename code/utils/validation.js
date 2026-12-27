@@ -70,32 +70,24 @@ export const validatePassword = password => {
     return null;
 };
 
-export const validateCertificateForm = form => {
+export function validateCertificateForm({ studentAddress, certificate }) {
     const errors = {};
 
-    // Required fields validation
-    const requiredFields = ['walletAddr'];
-    requiredFields.forEach(field => {
-        const error = validateRequired(form[field], field);
-        if (error) errors[field] = error;
-    });
+    const walletError = validateWalletAddress(studentAddress);
+    if (walletError) errors.studentAddress = walletError;
 
-    // Specific validations
-    if (form.walletAddr) {
-        const walletError = validateWalletAddress(form.walletAddr);
-        if (walletError) errors.walletAddr = walletError;
-    }
-
-    if (form.certificateUri) {
-        const urlError = validateUrl(form.certificateUri);
-        if (urlError) errors.certificateUri = urlError;
+    if (!certificate.value.trim()) {
+        errors.certificate = 'Please provide either a certificate URL or upload a file';
+    } else if (certificate.kind === 'link') {
+        const urlError = validateUrl(certificate.value);
+        if (urlError) errors.certificate = urlError;
     }
 
     return {
         isValid: Object.keys(errors).length === 0,
         errors,
     };
-};
+}
 
 export const validateRequestForm = form => {
     const errors = {};

@@ -1,14 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { View, StyleSheet, Alert } from 'react-native';
-import { Text, TouchableRipple, Avatar, Divider } from 'react-native-paper';
+import { Text, TouchableRipple, Avatar, Button, Divider } from 'react-native-paper';
 import { router } from 'expo-router';
-import { useAccount, useAppKit } from '@reown/appkit-react-native';
 
 import Background from '@/components/Background';
 import SettingsModal from '@/components/SettingsModal';
 import Colors from '@/constants/colors';
 import { useSession } from '@/contexts/SessionContext';
-import { USER_TYPES } from '@/constants/app';
 
 const getInitials = name =>
     name
@@ -19,50 +17,34 @@ const getInitials = name =>
         .join('')
         .toUpperCase();
 
+function formatAddress(address) {
+    return `${address.slice(0, 6)}...${address.slice(-4)}`;
+}
+
 const Profile = () => {
     const [showSettings, setShowSettings] = useState(false);
-    const { logout, wallet, userInfo: sessionUserInfo, userType } = useSession();
-    const { isConnected } = useAccount();
-    const { disconnect } = useAppKit();
-
-    const profile = useMemo(() => {
-        const type = userType?.type || userType || USER_TYPES.DEFAULT;
-
-        return {
-            username: sessionUserInfo?.name || 'User',
-            initials: getInitials(sessionUserInfo?.name || 'User'),
-            profileScope: sessionUserInfo?.profileScope || 'Stored on this device',
-            memberSince: sessionUserInfo?.year?.toString() || '2024',
-            walletAddress: wallet?.address || '',
-            userType: type,
-        };
-    }, [sessionUserInfo, userType, wallet?.address]);
+    const { connectWallet, logout, connectedAddress, signingAddress, userInfo, userType } = useSession();
+    const username = userInfo?.name || 'User';
 
     const handleLogout = () => {
-        Alert.alert('Log Out', 'Are you sure you want to log out?', [
+        const message = signingAddress
+            ? 'Logging out removes the imported signing wallet from this device.'
+            : 'Are you sure you want to log out?';
+        Alert.alert('Log Out', message, [
             { text: 'Cancel', style: 'cancel' },
             {
                 text: 'Log Out',
                 style: 'destructive',
                 onPress: async () => {
                     try {
-                        if (isConnected) {
-                            await disconnect('eip155');
-                        }
-                    } catch (error) {
-                        console.error('Wallet disconnect failed:', error);
+                        await logout();
+                        router.replace('/');
+                    } catch {
+                        Alert.alert('Log Out Failed', 'Could not log out. Please try again.');
                     }
-
-                    await logout();
-                    router.replace('/');
                 },
             },
         ]);
-    };
-
-    const formatAddress = addr => {
-        if (!addr || addr.length < 10) return 'Not Connected';
-        return `${addr.substring(0, 6)}...${addr.substring(addr.length - 4)}`;
     };
 
     return (
@@ -81,20 +63,20 @@ const Profile = () => {
                     <View style={styles.profileHeader}>
                         <Avatar.Text
                             size={112}
-                            label={profile.initials}
+                            label={getInitials(username)}
                             style={styles.profileAvatar}
                             labelStyle={styles.profileAvatarLabel}
                         />
 
                         <View style={styles.profileInfo}>
                             <View style={styles.badgeContainer}>
-                                <Text style={styles.badgeText}>{profile.userType}</Text>
+                                <Text style={styles.badgeText}>{userType}</Text>
                             </View>
                             <Text style={styles.username} numberOfLines={1} adjustsFontSizeToFit>
-                                {profile.username}
+                                {username}
                             </Text>
                             <Text style={styles.profileScope} numberOfLines={1}>
-                                {profile.profileScope}
+                                {userInfo?.profileScope || 'Stored on this device'}
                             </Text>
                         </View>
                     </View>
@@ -103,13 +85,19 @@ const Profile = () => {
 
                     <View style={styles.statsContainer}>
                         <DetailItem
-                            label="Wallet Connected"
-                            value={formatAddress(profile.walletAddress)}
+                            label="Connected Wallet"
+                            value={connectedAddress ? formatAddress(connectedAddress) : 'Not connected'}
                             icon="wallet-outline"
+                        />
+                        {!connectedAddress && <Button onPress={connectWallet}>Connect Wallet</Button>}
+                        <DetailItem
+                            label="Imported Signing Wallet"
+                            value={signingAddress ? formatAddress(signingAddress) : 'Not imported'}
+                            icon="key-outline"
                         />
                         <DetailItem
                             label="Local Profile Since"
-                            value={profile.memberSince}
+                            value={userInfo?.year?.toString() || '2024'}
                             icon="calendar-account-outline"
                         />
                     </View>
@@ -118,7 +106,7 @@ const Profile = () => {
                         isVisible={showSettings}
                         onDismiss={() => setShowSettings(false)}
                         onLogout={handleLogout}
-                        walletAddress={profile.walletAddress}
+                        connectedAddress={connectedAddress}
                     />
                 </View>
             }

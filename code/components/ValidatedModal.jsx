@@ -13,23 +13,24 @@ const ValidationCheck = ({ label, passed }) => (
     </View>
 );
 
-const ValidatedModal = ({ visible, onDismiss, valid, result, onSave = null }) => {
+const ValidatedModal = ({ onDismiss, result, onSave = null }) => {
+    const valid = result.isValid;
     const validatedImage = valid ? Images.validated : Images.invalid;
     const validatedText = valid ? 'Certificate validated with success!' : 'Certificate is invalid!';
-    const checks = result?.checks || {};
+    const checks = result.checks || {};
 
     return (
         <Portal>
-            <Modal visible={visible} onDismiss={onDismiss} contentContainerStyle={styles.modal}>
+            <Modal visible onDismiss={onDismiss} contentContainerStyle={styles.modal}>
                 <Text style={styles.title}>Certificate Validation</Text>
                 <Image source={validatedImage} style={styles.validatedImage} />
                 <Text style={styles.text}>{validatedText}</Text>
-                {result?.reason ? <Text style={styles.reason}>{result.reason}</Text> : null}
+                {result.reason ? <Text style={styles.reason}>{result.reason}</Text> : null}
                 <View style={styles.checks}>
                     <ValidationCheck label="Certificate digest" passed={!!checks.digestMatch} />
                     <ValidationCheck label="On-chain trust verification" passed={!!checks.onChainVerified} />
                 </View>
-                {result?.issuer?.institutionID ? (
+                {result.issuer?.institutionID ? (
                     <Text style={styles.issuer}>Institution #{result.issuer.institutionID}</Text>
                 ) : null}
                 {onSave ? (

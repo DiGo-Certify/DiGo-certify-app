@@ -6,7 +6,7 @@ import FormField from '@/components/FormField';
 /**
  * Component that renders a modal to input a private key
  */
-function PrivateKeyModal({ visible, onDismiss, privateKey, onChangePrivateKey, onSubmitPrivateKey }) {
+function PrivateKeyModal({ visible, onDismiss, privateKey, onChangePrivateKey, onSubmitPrivateKey, isActivating }) {
     return (
         <Portal>
             <Modal
@@ -15,18 +15,23 @@ function PrivateKeyModal({ visible, onDismiss, privateKey, onChangePrivateKey, o
                 visible={visible}
                 contentContainerStyle={styles.modalView}
             >
-                <Text style={styles.modalTitle}>Activate Identity</Text>
-                <Text style={styles.modalSubtitleText}>Import your private key to create your identity and authorize issuers.</Text>
+                <Text style={styles.modalTitle}>Import Signing Wallet</Text>
+                <Text style={styles.modalSubtitleText}>
+                    Use this private key to activate your student identity and authorize issuers.
+                </Text>
                 <FormField
                     label="Private Key"
                     value={privateKey}
                     onChange={onChangePrivateKey}
                     secure={true}
+                    disabled={isActivating}
                     style={styles.modalInput}
                 />
                 <Button
                     mode="contained"
                     onPress={onSubmitPrivateKey}
+                    loading={isActivating}
+                    disabled={isActivating}
                     style={styles.modalSubmitButton}
                     labelStyle={styles.modalButtonText}
                 >

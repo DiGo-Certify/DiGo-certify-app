@@ -1,8 +1,10 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import { Alert } from 'react-native';
+import { useAccount, useAppKit } from '@reown/appkit-react-native';
 import * as SecureStore from 'expo-secure-store';
 
 import { STORAGE_KEYS, USER_TYPES } from '@/constants/app';
-import ErrorHandler from '@/services/errors/ErrorHandler';
+import { findInstitutionByWallet } from '@/services/blockchain/institutions';
 
 const SessionContext = createContext(null);
 
@@ -14,9 +16,11 @@ const readJson = async key => {
 const writeJson = (key, value) => SecureStore.setItemAsync(key, JSON.stringify(value));
 
 export function SessionProvider({ children }) {
-    const [wallet, setWalletState] = useState(null);
+    const { address, isConnected } = useAccount();
+    const { open, disconnect } = useAppKit();
+    const connectedAddress = isConnected && address ? address : null;
+    const [signingAddress, setSigningAddress] = useState(null);
     const [userInfo, setUserInfoState] = useState(null);
-    const [userType, setUserTypeState] = useState(null);
     const [isLoading, setLoading] = useState(true);
     const [error, setError] = useState(null);
 
@@ -25,19 +29,17 @@ export function SessionProvider({ children }) {
 
         async function loadSession() {
             try {
-                const [storedWallet, storedUserInfo, storedUserType] = await Promise.all([
-                    readJson(STORAGE_KEYS.WALLET),
+                const [storedWallet, storedUserInfo] = await Promise.all([
+                    readJson(STORAGE_KEYS.SIGNING_WALLET),
                     readJson(STORAGE_KEYS.USER_INFO),
-                    readJson(STORAGE_KEYS.USER_TYPE),
                 ]);
 
                 if (!mounted) return;
 
-                setWalletState(storedWallet);
+                // Older versions used the same storage key for WalletConnect addresses and imported wallets.
+                setSigningAddress(storedWallet?.privateKey ? (storedWallet.address ?? null) : null);
                 setUserInfoState(storedUserInfo);
-                setUserTypeState(storedUserType);
-            } catch (loadError) {
-                ErrorHandler.logError(loadError, 'loadSession');
+            } catch {
                 if (mounted) {
                     setError('Failed to initialize app. Please restart the application.');
                 }
@@ -55,61 +57,52 @@ export function SessionProvider({ children }) {
         };
     }, []);
 
-    const setWallet = useCallback(async nextWallet => {
-        await writeJson(STORAGE_KEYS.WALLET, nextWallet);
-        setWalletState(nextWallet);
-    }, []);
+    async function saveSigningWallet(wallet) {
+        await writeJson(STORAGE_KEYS.SIGNING_WALLET, wallet);
+        setSigningAddress(wallet.address);
+    }
 
-    const setUserInfo = useCallback(async nextUserInfo => {
+    async function setUserInfo(nextUserInfo) {
         await writeJson(STORAGE_KEYS.USER_INFO, nextUserInfo);
         setUserInfoState(nextUserInfo);
-    }, []);
+    }
 
-    const setUserType = useCallback(async nextUserType => {
-        await writeJson(STORAGE_KEYS.USER_TYPE, nextUserType);
-        setUserTypeState(nextUserType);
-    }, []);
+    async function connectWallet() {
+        try {
+            await open({ view: 'Connect' });
+        } catch {
+            Alert.alert('Connection Error', 'Could not open the wallet connection. Please try again.');
+        }
+    }
 
-    const resetError = useCallback(() => {
-        setError(null);
-    }, []);
-
-    const logout = useCallback(async () => {
-        await Promise.all([
-            SecureStore.deleteItemAsync(STORAGE_KEYS.WALLET),
-            SecureStore.deleteItemAsync(STORAGE_KEYS.USER_INFO),
-            SecureStore.deleteItemAsync(STORAGE_KEYS.USER_TYPE),
-        ]);
-
-        setWalletState(null);
+    async function logout() {
+        if (connectedAddress) await disconnect('eip155');
+        await SecureStore.deleteItemAsync(STORAGE_KEYS.SIGNING_WALLET);
+        setSigningAddress(null);
+        await SecureStore.deleteItemAsync(STORAGE_KEYS.USER_INFO);
         setUserInfoState(null);
-        setUserTypeState(null);
-        setError(null);
-        setLoading(false);
-    }, []);
+    }
 
-    const value = useMemo(() => {
-        const type = userType?.type || userType;
+    const isGuest = !connectedAddress && !(signingAddress && userInfo);
+    const isAdmin = Boolean(findInstitutionByWallet(connectedAddress));
+    const userType = isGuest ? USER_TYPES.GUEST : isAdmin ? USER_TYPES.ADMIN : USER_TYPES.DEFAULT;
 
-        return {
-            wallet,
-            userInfo,
-            userType,
-            isAuthenticated: Boolean(wallet?.address && userInfo),
-            hasWallet: Boolean(wallet?.address),
-            isAdmin: type === USER_TYPES.ADMIN,
-            isGuest: type === USER_TYPES.GUEST,
-            isLoading,
-            error,
-            setWallet,
-            setUserInfo,
-            setUserType,
-            setLoading,
-            setError,
-            resetError,
-            logout,
-        };
-    }, [wallet, userInfo, userType, isLoading, error, setWallet, setUserInfo, setUserType, resetError, logout]);
+    const value = {
+        connectedAddress,
+        signingAddress,
+        certificateAddress: signingAddress ?? connectedAddress,
+        userInfo,
+        userType,
+        isAdmin,
+        isGuest,
+        isLoading,
+        error,
+        connectWallet,
+        saveSigningWallet,
+        setUserInfo,
+        resetError: () => setError(null),
+        logout,
+    };
 
     return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
