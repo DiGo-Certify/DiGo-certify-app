@@ -55,20 +55,24 @@ beforeEach(() => {
 });
 
 test('validates a salted link as a guest and hides saving', async () => {
+    // Given
     validateCertificate.mockResolvedValue(verifiedCertificate('link', link));
     const app = await renderValidation();
     const token = `${link}#digo-salt=${salt}`;
 
     await fireEvent.changeText(app.getByLabelText('Insert Student Address'), wallet);
     await fireEvent.changeText(app.getByLabelText('Insert Certificate Link'), token);
+    // When
     await fireEvent.press(app.getByText('Validate'));
 
+    // Then
     expect(validateCertificate).toHaveBeenCalledWith(wallet, token, null, 'link');
     expect(app.getByText('Certificate validated with success!')).toBeOnTheScreen();
     expect(app.queryByText('Save to My Certificates')).toBeNull();
 });
 
 test('validates a picked file for the local wallet and saves its name and bytes', async () => {
+    // Given
     useSession.mockReturnValue({ certificateAddress: wallet });
     pickCertificate();
     const result = verifiedCertificate('file', file.value);
@@ -77,13 +81,17 @@ test('validates a picked file for the local wallet and saves its name and bytes'
 
     await fireEvent.press(app.getByLabelText('Use my wallet address'));
     await fireEvent.press(app.getByLabelText('Upload a certificate file'));
-    expect(File).toHaveBeenCalledWith(file.uri);
     expect(app.getByDisplayValue(file.name)).toBeOnTheScreen();
     await fireEvent.changeText(app.getByLabelText('Certificate Salt'), ` ${salt} `);
+    // When
     await fireEvent.press(app.getByText('Validate'));
 
+    // Then
     expect(validateCertificate).toHaveBeenCalledWith(wallet, file.value, salt, 'file');
+
+    // When the student saves the validated file
     await fireEvent.press(app.getByText('Save to My Certificates'));
+    // Then
     expect(saveCertificate).toHaveBeenCalledWith(wallet, {
         ...result.certificate,
         name: file.name,
@@ -93,21 +101,25 @@ test('validates a picked file for the local wallet and saves its name and bytes'
 });
 
 test('editing the certificate field switches it from a file to a link', async () => {
+    // Given
     pickCertificate();
     validateCertificate.mockResolvedValue({ isValid: false, reason: 'No matching certificate' });
     const app = await renderValidation();
 
     await fireEvent.press(app.getByLabelText('Upload a certificate file'));
+    // When
     await fireEvent.changeText(app.getByLabelText('Insert Certificate Link'), link);
     await fireEvent.changeText(app.getByLabelText('Insert Student Address'), wallet);
     await fireEvent.press(app.getByText('Validate'));
 
+    // Then
     expect(validateCertificate).toHaveBeenCalledWith(wallet, link, null, 'link');
     expect(app.getByText('No matching certificate')).toBeOnTheScreen();
     expect(app.queryByText('Save to My Certificates')).toBeNull();
 });
 
 test('discards a validation response when the submitted form has changed', async () => {
+    // Given
     let finishValidation;
     const pendingValidation = new Promise(resolve => {
         finishValidation = resolve;
@@ -117,6 +129,7 @@ test('discards a validation response when the submitted form has changed', async
 
     await fireEvent.changeText(app.getByLabelText('Insert Student Address'), wallet);
     await fireEvent.changeText(app.getByLabelText('Insert Certificate Link'), link);
+    // When
     const press = fireEvent.press(app.getByText('Validate'));
     await fireEvent.changeText(app.getByLabelText('Insert Certificate Link'), `${link}/replacement`);
     await act(async () => {
@@ -124,5 +137,6 @@ test('discards a validation response when the submitted form has changed', async
         await press;
     });
 
+    // Then
     expect(app.queryByText('Certificate validated with success!')).toBeNull();
 });

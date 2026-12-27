@@ -25,6 +25,7 @@ const Profile = () => {
     const [showSettings, setShowSettings] = useState(false);
     const { connectWallet, logout, connectedAddress, signingAddress, userInfo, userType } = useSession();
     const username = userInfo?.name || 'User';
+    const profileYear = userInfo?.year?.toString();
 
     const handleLogout = () => {
         const message = signingAddress
@@ -95,11 +96,13 @@ const Profile = () => {
                             value={signingAddress ? formatAddress(signingAddress) : 'Not imported'}
                             icon="key-outline"
                         />
-                        <DetailItem
-                            label="Local Profile Since"
-                            value={userInfo?.year?.toString() || '2024'}
-                            icon="calendar-account-outline"
-                        />
+                        {profileYear ? (
+                            <DetailItem
+                                label="Local Profile Since"
+                                value={profileYear}
+                                icon="calendar-account-outline"
+                            />
+                        ) : null}
                     </View>
 
                     <SettingsModal

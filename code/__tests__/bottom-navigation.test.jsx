@@ -49,39 +49,55 @@ async function renderTabs(type, initialUrl) {
 }
 
 test('opens the requested tab and keeps the route in sync with tab taps', async () => {
+    // Given
     const app = await renderTabs(USER_TYPES.DEFAULT, '/profile');
     expect(app.getByText('My profile')).toBeOnTheScreen();
 
+    // When
     await fireEvent.press(app.getByLabelText('Home'));
+    // Then
     expect(app.getPathname()).toBe('/home');
     expect(app.getByText('Student home')).toBeOnTheScreen();
 
+    // When the user goes back
     await testRouter.back('/profile');
+    // Then
     expect(app.getByText('My profile')).toBeOnTheScreen();
 });
 
 test('returns to Admin after opening an issuer action', async () => {
+    // Given
     const app = await renderTabs(USER_TYPES.ADMIN, '/profile');
     expect(app.queryByLabelText('Home')).toBeNull();
     await fireEvent.press(app.getByLabelText('Admin'));
     expect(app.getPathname()).toBe('/admin');
 
+    // When
     await testRouter.push('/emission');
     await testRouter.back('/admin');
+    // Then
     expect(app.getByText('Issuer tools')).toBeOnTheScreen();
 });
 
 test('redirects guests to Validation when they open an unavailable tab', async () => {
-    const app = await renderTabs(USER_TYPES.GUEST, '/profile');
+    // Given
+    const role = USER_TYPES.GUEST;
+
+    // When
+    const app = await renderTabs(role, '/profile');
+    // Then
     expect(app.getPathname()).toBe('/validation');
     expect(app.queryByLabelText('Profile')).toBeNull();
     expect(app.getByText('Verify certificate')).toBeOnTheScreen();
 });
 
 test('keeps Validation selected when switching to the guest tab list', async () => {
+    // Given
     const app = await renderTabs(USER_TYPES.ADMIN, '/validation');
+    // When
     await app.changeRole(USER_TYPES.GUEST);
 
+    // Then
     expect(app.getPathname()).toBe('/validation');
     expect(app.getByLabelText('Validation')).toBeSelected();
     expect(app.queryByLabelText('Profile')).toBeNull();

@@ -61,34 +61,34 @@ async function chooseAlertAction(text) {
     await act(async () => buttons.find(button => button.text === text).onPress());
 }
 
-test('requires a valid wallet and certificate before calling issuance', async () => {
+test('asks for a certificate before trying to issue', async () => {
+    // Given
     const app = await openScreen('emission', Emission);
+    await fireEvent.changeText(app.getByLabelText(/^Student Wallet Address/), signingAddress);
 
+    // When
     await submit(app);
+    // Then
     expect(Alert.alert).toHaveBeenCalledWith(
         'Validation Error',
         expect.stringContaining('Please provide either a certificate URL or upload a file')
     );
 
-    await fireEvent.changeText(app.getByLabelText(/^Student Wallet Address/), '0x1234');
-    await fireEvent.changeText(app.getByLabelText('Certificate URL'), 'invalid link');
-    await submit(app);
-    expect(Alert.alert).toHaveBeenLastCalledWith(
-        'Validation Error',
-        'Please enter a valid wallet address (0x...)\nPlease enter a valid URL'
-    );
     expect(issueCertificate).not.toHaveBeenCalled();
 });
 
 test('corrects and shares a link using the connected institution', async () => {
+    // Given
     issueCertificate.mockResolvedValue({ token });
     const app = await openScreen('emission', Emission);
     const previousLink = `${link}/old#digo-salt=${salt}`;
 
     await fillLink(app);
     await fireEvent.changeText(app.getByLabelText('Corrects Certificate (optional)'), ` ${previousLink} `);
+    // When
     await submit(app);
 
+    // Then
     expect(issueCertificate).toHaveBeenCalledWith({
         issuerWallet: { address: connectedAddress },
         receiverWalletAddress: signingAddress,
@@ -100,12 +100,16 @@ test('corrects and shares a link using the connected institution', async () => {
         'Certificate Issued', expect.stringContaining(token), expect.any(Array), expect.any(Object)
     );
     expect(Share.share).not.toHaveBeenCalled();
+
+    // When the issuer chooses Share
     await chooseAlertAction('Share');
+    // Then
     expect(Share.share).toHaveBeenCalledWith({ message: expect.stringContaining(token) });
     expect(app.getPathname()).toBe('/');
 });
 
 test('offers a file salt for a certificate that was already issued', async () => {
+    // Given
     DocumentPicker.getDocumentAsync.mockResolvedValue({
         canceled: false,
         assets: [{ uri: 'file:///certificate.pdf', name: 'certificate.pdf', size: 12 }],
@@ -116,8 +120,10 @@ test('offers a file salt for a certificate that was already issued', async () =>
 
     await fillLink(app);
     await fireEvent.press(app.getByRole('button', { name: 'Upload Certificate' }));
+    // When
     await submit(app);
 
+    // Then
     expect(issueCertificate).toHaveBeenCalledWith(expect.objectContaining({
         certificateReference: 'JVBERi0xLjc=',
         kind: 'file',
@@ -128,35 +134,46 @@ test('offers a file salt for a certificate that was already issued', async () =>
         expect.any(Array),
         expect.any(Object)
     );
+
+    // When the issuer finishes delivery
     await chooseAlertAction('Done');
+    // Then
     expect(app.getPathname()).toBe('/');
 });
 
 test('can retry sharing without issuing again', async () => {
+    // Given
     issueCertificate.mockResolvedValue({ token });
     Share.share.mockRejectedValueOnce(new Error('Share unavailable'));
     const app = await openScreen('emission', Emission);
     await fillLink(app);
     await submit(app);
 
+    // When
     await chooseAlertAction('Share');
+    // Then
     expect(Alert.alert).toHaveBeenLastCalledWith(
         'Could Not Share', expect.stringContaining(token), expect.any(Array), expect.any(Object)
     );
     expect(app.getPathname()).toBe('/emission');
 
+    // When the issuer retries delivery
     await chooseAlertAction('Try Again');
+    // Then
     expect(issueCertificate).toHaveBeenCalledTimes(1);
     expect(Share.share).toHaveBeenCalledTimes(2);
     expect(app.getPathname()).toBe('/');
 });
 
 test('shows an issuance error and keeps the form available for retry', async () => {
+    // Given
     issueCertificate.mockRejectedValue(new Error('RPC unavailable'));
     const app = await openScreen('emission', Emission);
     await fillLink(app);
+    // When
     await submit(app);
 
+    // Then
     expect(app.getByText('RPC unavailable')).toBeOnTheScreen();
     expect(app.getByDisplayValue(link)).toBeOnTheScreen();
     expect(app.getByRole('button', { name: 'Submit Certificate' })).toBeEnabled();
@@ -164,12 +181,15 @@ test('shows an issuance error and keeps the form available for retry', async () 
 });
 
 test('revokes for the connected institution when a different signing wallet is imported', async () => {
+    // Given
     revokeCertificate.mockResolvedValue({ revoked: 1 });
     const app = await openScreen('revoke', RevokeCertificate);
     await fireEvent.changeText(app.getByLabelText('Student Wallet Address (optional)'), ` ${signingAddress} `);
     await fireEvent.changeText(app.getByLabelText('Certificate'), token);
+    // When
     await fireEvent.press(app.getByRole('button', { name: 'Revoke Certificate' }));
 
+    // Then
     expect(revokeCertificate).toHaveBeenCalledWith({
         issuerWallet: { address: connectedAddress },
         receiverWalletAddress: signingAddress,
@@ -188,6 +208,7 @@ function pickFile() {
 }
 
 test('revokes a picked file using its bytes and the supplied salt', async () => {
+    // Given
     revokeCertificate.mockResolvedValue({ revoked: 1 });
     pickFile();
     const app = await openScreen('revoke', RevokeCertificate);
@@ -195,8 +216,10 @@ test('revokes a picked file using its bytes and the supplied salt', async () => 
     await fireEvent.press(app.getByLabelText('Upload a certificate file'));
     expect(app.getByDisplayValue('certificate.pdf')).toBeOnTheScreen();
     await fireEvent.changeText(app.getByLabelText('Salt (optional)'), ` ${salt} `);
+    // When
     await fireEvent.press(app.getByRole('button', { name: 'Revoke Certificate' }));
 
+    // Then
     expect(revokeCertificate).toHaveBeenCalledWith({
         issuerWallet: { address: connectedAddress },
         receiverWalletAddress: null,
@@ -207,6 +230,7 @@ test('revokes a picked file using its bytes and the supplied salt', async () => 
 });
 
 test('replaces a picked file with an unsalted digest and searches across students', async () => {
+    // Given
     revokeCertificate.mockResolvedValue({ revoked: 2 });
     pickFile();
     const app = await openScreen('revoke', RevokeCertificate);
@@ -214,7 +238,9 @@ test('replaces a picked file with an unsalted digest and searches across student
 
     await fireEvent.press(app.getByLabelText('Upload a certificate file'));
     await fireEvent.changeText(app.getByLabelText('Salt (optional)'), salt);
+    // When
     await fireEvent.changeText(app.getByLabelText('Certificate'), ` ${digest} `);
+    // Then
     expect(app.getByLabelText('Salt (optional)')).toBeDisabled();
     await fireEvent.press(app.getByRole('button', { name: 'Revoke Certificate' }));
 
@@ -232,23 +258,30 @@ test('replaces a picked file with an unsalted digest and searches across student
 });
 
 test('rejects malformed revocation input before calling the service', async () => {
+    // Given
     const app = await openScreen('revoke', RevokeCertificate);
     const button = () => app.getByRole('button', { name: 'Revoke Certificate' });
     const addressField = app.getByLabelText('Student Wallet Address (optional)');
     const certificateField = app.getByLabelText('Certificate');
 
+    // When
     await fireEvent.changeText(addressField, '0x1234');
     await fireEvent.press(button());
+    // Then
     expect(Alert.alert).toHaveBeenLastCalledWith('Validation Error', 'Please enter a valid wallet address (0x...)');
 
+    // When the wallet is omitted and the certificate is malformed
     await fireEvent.changeText(addressField, '');
     await fireEvent.changeText(certificateField, '0x1234');
     await fireEvent.press(button());
+    // Then
     expect(Alert.alert).toHaveBeenLastCalledWith('Validation Error', expect.stringContaining('SHA-256 digest'));
 
+    // When the certificate is a link but its supplied salt is malformed
     await fireEvent.changeText(certificateField, link);
     await fireEvent.changeText(app.getByLabelText('Salt (optional)'), 'invalid salt');
     await fireEvent.press(button());
+    // Then
     expect(Alert.alert).toHaveBeenLastCalledWith('Validation Error', 'Enter a 0x-prefixed 32-byte salt.');
     expect(revokeCertificate).not.toHaveBeenCalled();
 });

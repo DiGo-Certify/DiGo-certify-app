@@ -36,9 +36,12 @@ beforeEach(() => {
 });
 
 test('restores a legacy imported wallet without treating it as connected', async () => {
+    // Given
     storeProfile(signingWallet);
+    // When
     const { result } = await renderHook(useSession, { wrapper: SessionProvider });
 
+    // Then
     expect(result.current).toMatchObject({
         connectedAddress: null,
         signingAddress: signingWallet.address,
@@ -50,9 +53,12 @@ test('restores a legacy imported wallet without treating it as connected', async
 });
 
 test('ignores a legacy address-only record when no wallet is connected', async () => {
+    // Given
     storeProfile({ address: institution });
+    // When
     const { result } = await renderHook(useSession, { wrapper: SessionProvider });
 
+    // Then
     expect(result.current).toMatchObject({
         connectedAddress: null,
         signingAddress: null,
@@ -63,6 +69,7 @@ test('ignores a legacy address-only record when no wallet is connected', async (
 });
 
 test('keeps the imported signer when the connected wallet changes or disconnects', async () => {
+    // Given
     connect(student);
     const { result, rerender } = await renderHook(useSession, { wrapper: SessionProvider });
     expect(result.current.certificateAddress).toBe(student);
@@ -79,8 +86,10 @@ test('keeps the imported signer when the connected wallet changes or disconnects
         isAdmin: false,
     });
 
+    // When
     connect(institution);
     await rerender();
+    // Then
     expect(result.current).toMatchObject({
         connectedAddress: institution,
         signingAddress: signingWallet.address,
@@ -88,8 +97,10 @@ test('keeps the imported signer when the connected wallet changes or disconnects
         isAdmin: true,
     });
 
+    // When the external wallet disconnects
     connect(null);
     await rerender();
+    // Then
     expect(result.current).toMatchObject({
         connectedAddress: null,
         signingAddress: signingWallet.address,
@@ -99,25 +110,31 @@ test('keeps the imported signer when the connected wallet changes or disconnects
 });
 
 test('preserves the previous signer if saving a different one fails', async () => {
+    // Given
     storeProfile(signingWallet);
     SecureStore.setItemAsync.mockRejectedValue(new Error('Storage unavailable'));
     const { result } = await renderHook(useSession, { wrapper: SessionProvider });
 
+    // When
     await act(async () => {
         await expect(result.current.saveSigningWallet({ ...signingWallet, address: student }))
             .rejects.toThrow('Storage unavailable');
     });
+    // Then
     expect(result.current.signingAddress).toBe(signingWallet.address);
 });
 
 test('opening a new connection keeps the existing signing wallet', async () => {
+    // Given
     storeProfile(signingWallet);
     const open = jest.fn().mockResolvedValue(undefined);
     useAppKit.mockReturnValue({ open });
     const { result } = await renderHook(useSession, { wrapper: SessionProvider });
 
+    // When
     await act(async () => result.current.connectWallet());
 
+    // Then
     expect(open).toHaveBeenCalledWith({ view: 'Connect' });
     expect(result.current.signingAddress).toBe(signingWallet.address);
     expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
@@ -125,13 +142,16 @@ test('opening a new connection keeps the existing signing wallet', async () => {
 });
 
 test('log out disconnects the live wallet and clears the local signing wallet', async () => {
+    // Given
     storeProfile(signingWallet);
     connect(institution);
     const disconnect = jest.fn(async () => connect(null));
     useAppKit.mockReturnValue({ disconnect });
     const { result } = await renderHook(useSession, { wrapper: SessionProvider });
 
+    // When
     await act(async () => result.current.logout());
+    // Then
     expect(disconnect).toHaveBeenCalledWith('eip155');
     expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith(STORAGE_KEYS.SIGNING_WALLET);
     expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith(STORAGE_KEYS.USER_INFO);
