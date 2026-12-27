@@ -167,6 +167,7 @@ describe('Certificate-set claims — on-chain digest verification', () => {
     });
 
     it('explains why an identical certificate set cannot be issued again after revocation', async () => {
+        // Given
         const { alice, issuerWallet, issuer, issuerAddress, trustedIssuersRegistry } = await setup();
         const old = await writeSet(alice, issuerWallet, issuerAddress, [D1]);
         await (await alice.connect(issuerWallet).removeClaim(claimIdOf(issuerAddress))).wait();
@@ -176,11 +177,15 @@ describe('Certificate-set claims — on-chain digest verification', () => {
             trustedIssuersRegistry, alice, issuer, issuerWallet, CLAIM_TOPICS_OBJ.CERTIFICATE,
             ethers.getBytes(encodeCertificateSet([digest])), 1, '', undefined, { checkRevocation: true }
         );
-        await issue(D1).then(
-            () => expect.fail('Expected reissuing the revoked set to fail'),
-            error => expect(error.message).to.include('This exact certificate set was revoked')
-        );
+        // When the issuer submits the same set again
+        const error = await issue(D1).catch(error => error);
+
+        // Then
+        expect(error).to.be.instanceOf(Error);
+        expect(error.message).to.include('This exact certificate set was revoked');
+        // When the issuer submits a different set
         await issue(D2);
+        // Then
         expect(decodeCertificateSet((await alice.getClaim(claimIdOf(issuerAddress))).data)).to.deep.equal([D2]);
     });
 
