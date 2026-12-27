@@ -1,3 +1,5 @@
+import { isDigest } from '@/services/ethereum/scripts/claims/certificateSet';
+
 // Validation utilities
 export const VALIDATION_MESSAGES = {
     REQUIRED_FIELD: 'This field is required',
@@ -70,7 +72,7 @@ export const validatePassword = password => {
     return null;
 };
 
-export function validateCertificateForm({ studentAddress, certificate }) {
+export function validateCertificateForm({ mode, studentAddress, certificate, replaces }) {
     const errors = {};
 
     const walletError = validateWalletAddress(studentAddress);
@@ -81,6 +83,13 @@ export function validateCertificateForm({ studentAddress, certificate }) {
     } else if (certificate.kind === 'link') {
         const urlError = validateUrl(certificate.value);
         if (urlError) errors.certificate = urlError;
+    }
+
+    if (mode === 'correct') {
+        const previousCertificate = replaces.trim();
+        if (!isDigest(previousCertificate) && !isValidUrl(previousCertificate)) {
+            errors.replaces = 'Enter the previous certificate link or its unsalted digest';
+        }
     }
 
     return {

@@ -1,6 +1,6 @@
 import React, { useReducer, useState } from 'react';
 import { View, StyleSheet, ScrollView, Alert, Share } from 'react-native';
-import { Appbar, Button, Text } from 'react-native-paper';
+import { Appbar, Button, SegmentedButtons, Text } from 'react-native-paper';
 import { router, useNavigation } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
@@ -12,9 +12,11 @@ import FormField from '@/components/FormField';
 import Background from '@/components/Background';
 import { useSession } from '@/contexts/SessionContext';
 import { issueCertificate } from '@/services/blockchain';
+import { unsaltedDigest } from '@/services/ethereum/scripts/claims/certificateSet';
 import { validateCertificateForm } from '@/utils/validation';
 
 const initialForm = {
+    mode: 'issue',
     studentAddress: '',
     certificate: { kind: 'link', value: '' },
     replaces: '',
@@ -22,6 +24,8 @@ const initialForm = {
 
 function reduce(form, action) {
     switch (action.type) {
+        case 'modeChanged':
+            return { ...form, mode: action.value };
         case 'studentAddressChanged':
             return { ...form, studentAddress: action.value };
         case 'certificateChanged':
@@ -46,7 +50,8 @@ const EmissionScreen = () => {
     const [status, setStatus] = useState('idle');
     const [error, setError] = useState(null);
     const [showValidationErrors, setShowValidationErrors] = useState(false);
-    const { studentAddress, certificate, replaces } = form;
+    const { mode, studentAddress, certificate, replaces } = form;
+    const isCorrection = mode === 'correct';
     const hasFile = certificate.kind === 'file';
     const isBusy = status !== 'idle';
     const validation = validateCertificateForm(form);
@@ -57,8 +62,8 @@ const EmissionScreen = () => {
         setError(null);
     }
 
-    const handleUpload = async () => {
-        setStatus('pickingFile');
+    const handleUpload = async (target) => {
+        setStatus(target);
         try {
             const selection = await DocumentPicker.getDocumentAsync({
                 type: '*/*',
@@ -75,6 +80,11 @@ const EmissionScreen = () => {
             const value = await new File(uri).base64();
             if (!value) {
                 Alert.alert('Error', 'Could not read the selected file');
+                return;
+            }
+
+            if (target === 'pickingPreviousFile') {
+                changeForm({ type: 'replacementChanged', value: unsaltedDigest(value, 'file') });
                 return;
             }
 
@@ -110,8 +120,9 @@ const EmissionScreen = () => {
             }
         }
 
+        const title = isCorrection ? 'Certificate Corrected' : 'Certificate Issued';
         Alert.alert(
-            result.alreadyIssued ? 'Already Issued' : 'Certificate Issued',
+            result.alreadyIssued ? 'Already Issued' : title,
             result.alreadyIssued
                 ? `This certificate is already on the student identity. No new transaction was submitted.\n\n${message}`
                 : message,
@@ -136,7 +147,7 @@ const EmissionScreen = () => {
                 receiverWalletAddress: studentAddress,
                 certificateReference: certificate.value,
                 kind: certificate.kind,
-                replaces: replaces.trim() || null,
+                replaces: isCorrection ? replaces.trim() : null,
             });
         } catch (error) {
             setError(error.message);
@@ -172,7 +183,7 @@ const EmissionScreen = () => {
             body={
                 <View style={styles.container}>
                     <Text variant="titleLarge" style={styles.title}>
-                        Issue or Update Certificate
+                        Issue or Correct a Certificate
                     </Text>
 
                     <ScrollView
@@ -180,6 +191,17 @@ const EmissionScreen = () => {
                         contentContainerStyle={styles.scrollContent}
                         showsVerticalScrollIndicator={false}
                     >
+                        <View style={styles.section}>
+                            <SegmentedButtons
+                                value={mode}
+                                onValueChange={value => changeForm({ type: 'modeChanged', value })}
+                                buttons={[
+                                    { value: 'issue', label: 'Issue new', disabled: isBusy },
+                                    { value: 'correct', label: 'Correct existing', disabled: isBusy },
+                                ]}
+                            />
+                        </View>
+
                         <View style={styles.section}>
                             <Text variant="titleLarge" style={styles.sectionTitle}>
                                 Student Information
@@ -223,7 +245,7 @@ const EmissionScreen = () => {
                             <View style={styles.uploadSection}>
                                 <Button
                                     mode="outlined"
-                                    onPress={handleUpload}
+                                    onPress={() => handleUpload('pickingFile')}
                                     disabled={isBusy}
                                     loading={status === 'pickingFile'}
                                     icon="upload"
@@ -248,16 +270,33 @@ const EmissionScreen = () => {
                                 )}
                             </View>
 
-                            <FormField
-                                label="Corrects Certificate (optional)"
-                                value={replaces}
-                                onChange={value => changeForm({ type: 'replacementChanged', value })}
-                                icon="file-replace"
-                                disabled={isBusy}
-                                autoCapitalize="none"
-                                placeholder="Link with salt, or unsalted digest 0x..."
-                                helperText="Only for a correction: the certificate this one replaces"
-                            />
+                            {isCorrection && (
+                                <View>
+                                    <FormField
+                                        label="Previous Certificate"
+                                        value={replaces}
+                                        onChange={value => changeForm({ type: 'replacementChanged', value })}
+                                        icon="file-replace"
+                                        error={fieldErrors.replaces}
+                                        disabled={isBusy}
+                                        required
+                                        autoCapitalize="none"
+                                        placeholder="Certificate link or unsalted digest (0x...)"
+                                        helperText="Enter the link or digest, or upload the original file"
+                                    />
+                                    <Button
+                                        mode="outlined"
+                                        onPress={() => handleUpload('pickingPreviousFile')}
+                                        disabled={isBusy}
+                                        loading={status === 'pickingPreviousFile'}
+                                        icon="upload"
+                                        style={styles.uploadButton}
+                                        labelStyle={styles.uploadButtonLabel}
+                                    >
+                                        Upload Previous Certificate
+                                    </Button>
+                                </View>
+                            )}
 
                             <Text variant="bodyMedium" style={styles.fileHint}>
                                 Course, grade and other details stay in the certificate itself: only a
@@ -282,7 +321,7 @@ const EmissionScreen = () => {
                             labelStyle={styles.submitButtonLabel}
                             icon="send"
                         >
-                            {status === 'submitting' ? 'Submitting Certificate...' : 'Submit Certificate'}
+                            {isCorrection ? 'Correct Certificate' : 'Issue Certificate'}
                         </Button>
                     </ScrollView>
                 </View>

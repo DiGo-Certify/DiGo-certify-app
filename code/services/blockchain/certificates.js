@@ -80,16 +80,17 @@ export async function issueCertificate({
             token: kind === 'link' ? certificateToken(certificateReference, salt) : null,
         });
 
-        // Already issued (under any of the institution's salt keys): re-deliver.
         const saltKeys = await getSaltKeys(institution.address);
-        for (const key of saltKeys) {
-            const salt = deriveSalt(key, d);
-            if (current.digests.includes(saltedDigest(salt, d))) {
-                return { ...describe(salt), alreadyIssued: true };
-            }
+        const existingSalt = saltKeys.map(key => deriveSalt(key, d))
+            .find(salt => current.digests.includes(saltedDigest(salt, d)));
+
+        if (existingSalt && !replaces) {
+            // Already issued (under any of the institution's salt keys): re-deliver.
+            return { ...describe(existingSalt), alreadyIssued: true };
         }
 
-        const issued = describe(deriveSalt(await getCurrentSaltKey(institution.address), d));
+        const salt = existingSalt ?? deriveSalt(await getCurrentSaltKey(institution.address), d);
+        const issued = describe(salt);
         let digests = [...current.digests, issued.digest];
 
         if (replaces) {
@@ -98,7 +99,12 @@ export async function issueCertificate({
             if (!old) {
                 throw new BlockchainError('The certificate to correct was not found on this student identity');
             }
-            digests = current.digests.map(digest => (digest === old ? issued.digest : digest));
+            if (old === issued.digest) {
+                throw new BlockchainError('The replacement must be different from the certificate being corrected');
+            }
+            digests = existingSalt
+                ? current.digests.filter(digest => digest !== old)
+                : current.digests.map(digest => (digest === old ? issued.digest : digest));
         }
 
         await writeCertificateSet(identity, institution, claimIssuerWallet, digests);

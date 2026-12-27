@@ -53,7 +53,7 @@ async function fillLink(app) {
 }
 
 function submit(app) {
-    return fireEvent.press(app.getByRole('button', { name: 'Submit Certificate' }));
+    return fireEvent.press(app.getByRole('button', { name: 'Issue Certificate' }));
 }
 
 async function chooseAlertAction(text) {
@@ -77,6 +77,23 @@ test('asks for a certificate before trying to issue', async () => {
     expect(issueCertificate).not.toHaveBeenCalled();
 });
 
+test('requires a previous certificate before submitting a correction', async () => {
+    // Given
+    const app = await openScreen('emission', Emission);
+    await fillLink(app);
+    await fireEvent.press(app.getByRole('button', { name: 'Correct existing' }));
+
+    // When
+    await fireEvent.press(app.getByRole('button', { name: 'Correct Certificate' }));
+
+    // Then
+    expect(Alert.alert).toHaveBeenCalledWith(
+        'Validation Error',
+        'Enter the previous certificate link or its unsalted digest'
+    );
+    expect(issueCertificate).not.toHaveBeenCalled();
+});
+
 test('corrects and shares a link using the connected institution', async () => {
     // Given
     issueCertificate.mockResolvedValue({ token });
@@ -84,9 +101,11 @@ test('corrects and shares a link using the connected institution', async () => {
     const previousLink = `${link}/old#digo-salt=${salt}`;
 
     await fillLink(app);
-    await fireEvent.changeText(app.getByLabelText('Corrects Certificate (optional)'), ` ${previousLink} `);
+    await fireEvent.press(app.getByRole('button', { name: 'Correct existing' }));
+    await fireEvent.changeText(app.getByLabelText(/^Previous Certificate/), ` ${previousLink} `);
+
     // When
-    await submit(app);
+    await fireEvent.press(app.getByRole('button', { name: 'Correct Certificate' }));
 
     // Then
     expect(issueCertificate).toHaveBeenCalledWith({
@@ -97,7 +116,7 @@ test('corrects and shares a link using the connected institution', async () => {
         replaces: previousLink,
     });
     expect(Alert.alert).toHaveBeenCalledWith(
-        'Certificate Issued', expect.stringContaining(token), expect.any(Array), expect.any(Object)
+        'Certificate Corrected', expect.stringContaining(token), expect.any(Array), expect.any(Object)
     );
     expect(Share.share).not.toHaveBeenCalled();
 
@@ -106,6 +125,29 @@ test('corrects and shares a link using the connected institution', async () => {
     // Then
     expect(Share.share).toHaveBeenCalledWith({ message: expect.stringContaining(token) });
     expect(app.getPathname()).toBe('/');
+});
+
+test('uses the uploaded previous file to identify the certificate being corrected', async () => {
+    // Given
+    DocumentPicker.getDocumentAsync.mockResolvedValue({
+        canceled: false,
+        assets: [{ uri: 'file:///previous.pdf', name: 'previous.pdf', size: 3 }],
+    });
+    File.mockImplementation(() => ({ base64: async () => 'YWJj' }));
+    issueCertificate.mockResolvedValue({ token });
+    const app = await openScreen('emission', Emission);
+    await fillLink(app);
+    await fireEvent.press(app.getByRole('button', { name: 'Correct existing' }));
+
+    // When
+    await fireEvent.press(app.getByRole('button', { name: 'Upload Previous Certificate' }));
+    await fireEvent.press(app.getByRole('button', { name: 'Correct Certificate' }));
+
+    // Then
+    expect(issueCertificate).toHaveBeenCalledWith(expect.objectContaining({
+        certificateReference: link,
+        replaces: '0xba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    }));
 });
 
 test('offers a file salt for a certificate that was already issued', async () => {
@@ -176,7 +218,7 @@ test('shows an issuance error and keeps the form available for retry', async () 
     // Then
     expect(app.getByText('RPC unavailable')).toBeOnTheScreen();
     expect(app.getByDisplayValue(link)).toBeOnTheScreen();
-    expect(app.getByRole('button', { name: 'Submit Certificate' })).toBeEnabled();
+    expect(app.getByRole('button', { name: 'Issue Certificate' })).toBeEnabled();
     expect(Share.share).not.toHaveBeenCalled();
 });
 
