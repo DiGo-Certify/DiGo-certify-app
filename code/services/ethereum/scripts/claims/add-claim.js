@@ -17,6 +17,7 @@ const hash = require('../utils/encryption/hash');
  * @param {*} claimScheme Scheme of the claim to be added (e.g. 1-ECDSA, 2-RSA, etc.)
  * @param {*} uri [Optional] URI where the claim data can be found (e.g. IPFS hash, HTTPS link, etc.)
  * @param {*} key [Optional] Key to encrypt the claim data (in case of sending sensitive data to be seen for the requester only)
+ * @param {object} options [Optional] Claim submission options
  */
 async function addClaim(
     TIR,
@@ -27,7 +28,8 @@ async function addClaim(
     claimData,
     claimScheme = 1,
     uri = '',
-    key = undefined
+    key = undefined,
+    { checkRevocation = false } = {}
 ) {
     try {
         if (
@@ -69,6 +71,16 @@ async function addClaim(
                     )
                 )
             );
+
+            if (
+                checkRevocation &&
+                claimIssuerContract.interface.getFunction('isClaimRevoked') &&
+                await claimIssuerContract.isClaimRevoked(claim.signature)
+            ) {
+                throw new Error(
+                    'This exact certificate set was revoked and cannot be submitted again. To reissue a certificate, use a new link or an updated file.'
+                );
+            }
 
             // Add the claim to the identity
             const tx = await receiverIdentity

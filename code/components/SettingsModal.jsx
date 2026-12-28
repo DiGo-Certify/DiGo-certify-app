@@ -4,7 +4,7 @@ import { Portal, Modal, Text, Button, Surface } from 'react-native-paper';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import Colors from '@/constants/colors';
 
-const SettingsModal = ({ isVisible, onDismiss, onLogout, walletAddress }) => {
+const SettingsModal = ({ isVisible, onDismiss, onLogout, connectedAddress }) => {
     return (
         <Portal>
             <Modal visible={isVisible} onDismiss={onDismiss} contentContainerStyle={styles.modalContainer}>
@@ -19,7 +19,7 @@ const SettingsModal = ({ isVisible, onDismiss, onLogout, walletAddress }) => {
                         <View style={styles.walletInfo}>
                             <Text style={styles.walletLabel}>Connected Account</Text>
                             <Text style={styles.walletAddress} numberOfLines={1}>
-                                {walletAddress || 'Not Connected'}
+                                {connectedAddress || 'Not Connected'}
                             </Text>
                         </View>
                     </Surface>
