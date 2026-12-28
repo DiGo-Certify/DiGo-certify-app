@@ -3,7 +3,7 @@ import { Alert, StyleSheet, View } from 'react-native';
 import { Appbar, Button, IconButton, Text } from 'react-native-paper';
 import { router } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
-import * as FileSystem from 'expo-file-system';
+import { File } from 'expo-file-system';
 
 import Background from '@/components/Background';
 import FormField from '@/components/FormField';
@@ -39,7 +39,7 @@ const RevokeCertificateScreen = () => {
             const result = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
             if (result.canceled) return;
             const { uri, name } = result.assets[0];
-            const contents = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+            const contents = await new File(uri).base64();
             setFile({ name, contents });
             setCertificate(name);
         } catch (error) {

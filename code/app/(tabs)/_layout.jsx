@@ -64,7 +64,7 @@ function TabLayout() {
                 activeIndicatorStyle={{ backgroundColor: Colors.white || '#fff' }}
                 sceneAnimationEnabled={false}
             />
-            <StatusBar backgroundColor={Colors.grey} style="light" />
+            <StatusBar style="light" />
         </>
     );
 }
