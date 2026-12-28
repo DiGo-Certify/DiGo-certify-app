@@ -1,3 +1,5 @@
+import { isDigest } from '@/services/ethereum/scripts/claims/certificateSet';
+
 // Validation utilities
 export const VALIDATION_MESSAGES = {
     REQUIRED_FIELD: 'This field is required',
@@ -70,32 +72,31 @@ export const validatePassword = password => {
     return null;
 };
 
-export const validateCertificateForm = form => {
+export function validateCertificateForm({ mode, studentAddress, certificate, replaces }) {
     const errors = {};
 
-    // Required fields validation
-    const requiredFields = ['walletAddr'];
-    requiredFields.forEach(field => {
-        const error = validateRequired(form[field], field);
-        if (error) errors[field] = error;
-    });
+    const walletError = validateWalletAddress(studentAddress);
+    if (walletError) errors.studentAddress = walletError;
 
-    // Specific validations
-    if (form.walletAddr) {
-        const walletError = validateWalletAddress(form.walletAddr);
-        if (walletError) errors.walletAddr = walletError;
+    if (!certificate.value.trim()) {
+        errors.certificate = 'Please provide either a certificate URL or upload a file';
+    } else if (certificate.kind === 'link') {
+        const urlError = validateUrl(certificate.value);
+        if (urlError) errors.certificate = urlError;
     }
 
-    if (form.certificateUri) {
-        const urlError = validateUrl(form.certificateUri);
-        if (urlError) errors.certificateUri = urlError;
+    if (mode === 'correct') {
+        const previousCertificate = replaces.trim();
+        if (!isDigest(previousCertificate) && !isValidUrl(previousCertificate)) {
+            errors.replaces = 'Enter the previous certificate link or its unsalted digest';
+        }
     }
 
     return {
         isValid: Object.keys(errors).length === 0,
         errors,
     };
-};
+}
 
 export const validateRequestForm = form => {
     const errors = {};

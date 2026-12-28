@@ -25,14 +25,8 @@ const Admin = () => {
                     <Text style={styles.screenTitle}>Admin Panel</Text>
 
                     <AdminMenuItem
-                        title="Issue New Certificate"
+                        title="Issue or Correct a Certificate"
                         icon={Icons.newCertificate || 'certificate'}
-                        onPress={() => router.push('/emission')}
-                    />
-
-                    <AdminMenuItem
-                        title="Issue Certificate Update"
-                        icon={Icons.editCertificate || 'file-edit'}
                         onPress={() => router.push('/emission')}
                     />
 

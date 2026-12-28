@@ -1,12 +1,11 @@
 import { getContractAt, getWallet, jsonRpcProvider } from '../ethereum/scripts/utils/ethers';
-import { useRpcProvider } from '../ethereum/scripts/utils/useRpcProvider';
 import config from '../../config.json';
 
 let signer = null;
 
 export function getSigner() {
     if (!signer) {
-        signer = useRpcProvider(config.rpc, config.deployer.privateKey);
+        signer = getWalletFromPrivateKey(config.deployer.privateKey);
     }
 
     return signer;
@@ -41,7 +40,9 @@ export function getClaimIssuerContract(institution) {
 }
 
 export function getWalletFromPrivateKey(privateKey) {
-    return getWallet(privateKey, getProvider());
+    // Hardhat can mine consecutive writes before ethers' nonce cache expires.
+    const provider = jsonRpcProvider(config.rpc, { cacheTimeout: -1 });
+    return getWallet(privateKey, provider);
 }
 
 export { getContractAt };

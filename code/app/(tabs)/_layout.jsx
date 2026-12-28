@@ -1,72 +1,61 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { BottomNavigation } from 'react-native-paper';
 import { StatusBar } from 'expo-status-bar';
+import { Tabs } from 'expo-router';
+import { BottomNavigation } from 'react-native-paper';
 
 import Colors from '@/constants/colors';
 import icons from '@/constants/icons';
-import ProfileScreen from './profile';
-import ValidationScreen from './validation';
-import HomeScreen from './home/index';
-import AdminScreen from './admin';
-import { USER_TYPES } from '@/constants/app';
 import { useSession } from '@/contexts/SessionContext';
 
-const HomeRoute = () => <HomeScreen />;
-const ProfileRoute = () => <ProfileScreen />;
-const ValidationRoute = () => <ValidationScreen />;
-const AdminRoute = () => <AdminScreen />;
+const tabIcons = {
+    'home/index': icons.home,
+    profile: icons.profile,
+    admin: icons.admin,
+    validation: icons.certificate,
+};
 
-function TabLayout() {
-    const [idx, setIdx] = useState(0);
-    const { userType } = useSession();
-    const type = userType?.type || userType || USER_TYPES.DEFAULT;
-
-    const routes = useMemo(() => {
-        switch (type) {
-            case USER_TYPES.ADMIN:
-                return [
-                    { key: 'profile', title: 'Profile', focusedIcon: icons.profile },
-                    { key: 'admin', title: 'Admin', focusedIcon: icons.admin },
-                    { key: 'validation', title: 'Validation', focusedIcon: icons.certificate },
-                ];
-            case USER_TYPES.GUEST:
-                return [{ key: 'validation', title: 'Validation', focusedIcon: icons.certificate }];
-            case USER_TYPES.DEFAULT:
-            default:
-                return [
-                    { key: 'home', title: 'Home', focusedIcon: icons.home },
-                    { key: 'profile', title: 'Profile', focusedIcon: icons.profile },
-                    { key: 'validation', title: 'Validation', focusedIcon: icons.certificate },
-                ];
-        }
-    }, [type]);
-
-    useEffect(() => {
-        if (idx >= routes.length) {
-            setIdx(0);
-        }
-    }, [idx, routes.length]);
-
-    const renderScene = BottomNavigation.SceneMap({
-        home: HomeRoute,
-        profile: ProfileRoute,
-        validation: ValidationRoute,
-        admin: AdminRoute,
-    });
+function renderTabBar({ state, descriptors, emitter, navigateToTab, insets }) {
+    const routes = state.routes.map(route => ({
+        ...route,
+        title: descriptors[route.key].options.title,
+        focusedIcon: tabIcons[route.name],
+    }));
 
     return (
-        <>
-            <BottomNavigation
-                navigationState={{ index: idx, routes }}
-                onIndexChange={setIdx}
-                renderScene={renderScene}
-                barStyle={{ backgroundColor: Colors.grey || '#f0f0f0' }}
-                activeIndicatorStyle={{ backgroundColor: Colors.white || '#fff' }}
-                sceneAnimationEnabled={false}
-            />
-            <StatusBar backgroundColor={Colors.grey} style="light" />
-        </>
+        <BottomNavigation.Bar
+            navigationState={{ index: state.index, routes }}
+            onTabPress={({ route }) => {
+                const event = emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
+                if (!event.defaultPrevented && route.key !== routes[state.index].key) {
+                    navigateToTab(route.key);
+                }
+            }}
+            onTabLongPress={({ route }) => emitter.emit({ type: 'tabLongPress', target: route.key })}
+            getAccessibilityLabel={({ route }) => route.title}
+            safeAreaInsets={insets}
+            style={{ backgroundColor: Colors.grey }}
+            activeIndicatorStyle={{ backgroundColor: Colors.white }}
+        />
     );
 }
 
-export default TabLayout;
+export default function TabLayout() {
+    const { isAdmin, isGuest } = useSession();
+
+    return (
+        <>
+            <Tabs backBehavior="history" screenOptions={{ headerShown: false }} tabBar={renderTabBar}>
+                <Tabs.Protected guard={!isAdmin && !isGuest}>
+                    <Tabs.Screen name="home/index" options={{ title: 'Home' }} />
+                </Tabs.Protected>
+                <Tabs.Protected guard={!isGuest}>
+                    <Tabs.Screen name="profile" options={{ title: 'Profile' }} />
+                </Tabs.Protected>
+                <Tabs.Protected guard={isAdmin}>
+                    <Tabs.Screen name="admin" options={{ title: 'Admin' }} />
+                </Tabs.Protected>
+                <Tabs.Screen name="validation" options={{ title: 'Validation' }} />
+            </Tabs>
+            <StatusBar style="light" />
+        </>
+    );
+}

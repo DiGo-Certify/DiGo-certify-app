@@ -7,15 +7,6 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "splash": {
-      "image": "./assets/splash.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#DBDBDB"
-    },
-    "newArchEnabled": true,
-    "assetBundlePatterns": [
-      "**/*"
-    ],
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
@@ -38,6 +29,14 @@
       "package": "com.certifyapp"
     },
     "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#DBDBDB"
+        }
+      ],
       [
         "expo-document-picker",
         {

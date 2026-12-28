@@ -147,6 +147,34 @@ describe('certificate issuance and revocation with salted digests', () => {
         expect(revokeClaimBySignature).toHaveBeenCalledWith(OLD_SIGNATURE);
     });
 
+    it('corrects the old certificate when the replacement was already issued under an older salt key', async () => {
+        // Given
+        const replacement = digestFor(LINK2, OLD_KEY);
+        const unrelated = digestFor('https://university.example/certificates/3');
+        setUp([digestFor(LINK1), replacement, unrelated]);
+
+        // When
+        const result = await issue({ replaces: unsaltedDigest(LINK1) });
+
+        // Then
+        expect(writtenDigests()).toEqual([replacement, unrelated]);
+        expect(revokeClaimBySignature).toHaveBeenCalledWith(OLD_SIGNATURE);
+        expect(result).toMatchObject({ alreadyIssued: false, salt: saltFor(LINK2, OLD_KEY) });
+    });
+
+    it('rejects a correction that references the replacement itself', async () => {
+        // Given
+        setUp([digestFor(LINK2)]);
+
+        // When
+        const correction = issue({ replaces: LINK2 });
+
+        // Then
+        await expect(correction).rejects.toThrow('The replacement must be different');
+        expect(addClaim).not.toHaveBeenCalled();
+        expect(revokeClaimBySignature).not.toHaveBeenCalled();
+    });
+
     it('revokes a certificate presented with its salt', async () => {
         setUp([digestFor(LINK1), digestFor(LINK2)]);
         await revokeCertificate({

@@ -34,9 +34,9 @@ function getWallet(privateKey, provider) {
 /**
  * Auxiliary function to get a provider instance for a given node address
  */
-function jsonRpcProvider(nodeAddress) {
+function jsonRpcProvider(nodeAddress, options) {
     try {
-        return new ethers.JsonRpcProvider(nodeAddress);
+        return new ethers.JsonRpcProvider(nodeAddress, undefined, options);
     } catch (error) {
         console.error('Error getting provider for node address: ', nodeAddress);
         throw error;

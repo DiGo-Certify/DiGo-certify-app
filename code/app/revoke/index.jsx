@@ -1,19 +1,56 @@
-import React, { useState } from 'react';
+import React, { useReducer, useState } from 'react';
 import { Alert, StyleSheet, View } from 'react-native';
 import { Appbar, Button, IconButton, Text } from 'react-native-paper';
-import { router } from 'expo-router';
+import { router, useNavigation } from 'expo-router';
 import * as DocumentPicker from 'expo-document-picker';
-import * as FileSystem from 'expo-file-system';
+import { File } from 'expo-file-system';
 
 import Background from '@/components/Background';
 import FormField from '@/components/FormField';
 import HeaderImage from '@/components/HeaderImage';
 import Colors from '@/constants/colors';
 import Images from '@/constants/images';
-import { STORAGE_KEYS } from '@/constants/app';
-import * as SecureStore from 'expo-secure-store';
+import { useSession } from '@/contexts/SessionContext';
 import { revokeCertificate } from '@/services/blockchain';
-import { validateWalletAddress } from '@/utils/validation';
+import { isDigest, parseCertificateInput } from '@/services/ethereum/scripts/claims/certificateSet';
+import { validateUrl, validateWalletAddress } from '@/utils/validation';
+
+const initialForm = {
+    studentAddress: '',
+    certificate: { kind: 'link', value: '' },
+    salt: '',
+};
+
+function reduce(form, action) {
+    switch (action.type) {
+        case 'studentAddressChanged':
+            return { ...form, studentAddress: action.value };
+        case 'certificateChanged':
+            return { ...form, certificate: action.certificate };
+        case 'saltChanged':
+            return { ...form, salt: action.value };
+        default:
+            return form;
+    }
+}
+
+function validate({ studentAddress, certificate, salt }) {
+    if (studentAddress) {
+        const walletError = validateWalletAddress(studentAddress);
+        if (walletError) return walletError;
+    }
+
+    if (!certificate.value || (certificate.kind === 'link' && validateUrl(certificate.value))) {
+        return 'Enter a valid certificate URL, upload a file, or provide its 0x-prefixed SHA-256 digest.';
+    }
+
+    const embeddedSalt = certificate.kind === 'link' && parseCertificateInput(certificate.value).salt;
+    if (salt && !embeddedSalt && !isDigest(salt)) {
+        return 'Enter a 0x-prefixed 32-byte salt.';
+    }
+
+    return null;
+}
 
 /**
  * Revoke one certificate. The certificate can be given as its link (with or
@@ -23,63 +60,71 @@ import { validateWalletAddress } from '@/utils/validation';
  * identity this institution ever certified is searched on-chain.
  */
 const RevokeCertificateScreen = () => {
-    const [studentWallet, setStudentWallet] = useState('');
-    const [certificate, setCertificate] = useState('');
-    const [file, setFile] = useState(null);
-    const [salt, setSalt] = useState('');
-    const [isLoading, setIsLoading] = useState(false);
+    const { connectedAddress } = useSession();
+    const navigation = useNavigation();
+    const [form, dispatch] = useReducer(reduce, initialForm);
+    const [status, setStatus] = useState('idle');
+    const { studentAddress, certificate, salt } = form;
+    const isBusy = status !== 'idle';
 
     const handleCertificateChange = value => {
-        setCertificate(value);
-        if (file) setFile(null);
+        dispatch({
+            type: 'certificateChanged',
+            certificate: { kind: isDigest(value) ? 'digest' : 'link', value },
+        });
     };
 
     const handlePickFile = async () => {
+        setStatus('pickingFile');
         try {
             const result = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
             if (result.canceled) return;
             const { uri, name } = result.assets[0];
-            const contents = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
-            setFile({ name, contents });
-            setCertificate(name);
-        } catch (error) {
+            const value = await new File(uri).base64();
+            if (!value) {
+                Alert.alert('Error', 'Could not read the selected file');
+                return;
+            }
+            dispatch({ type: 'certificateChanged', certificate: { kind: 'file', name, value } });
+        } catch {
             Alert.alert('Error', 'Could not read the selected file');
+        } finally {
+            setStatus('idle');
         }
     };
 
     const handleRevoke = async () => {
-        if (studentWallet.trim()) {
-            const walletError = validateWalletAddress(studentWallet.trim());
-            if (walletError) {
-                Alert.alert('Invalid Wallet', walletError);
-                return;
-            }
-        }
-        if (!certificate.trim()) {
-            Alert.alert('Missing Certificate', 'Give the certificate link, a file, or its unsalted digest.');
+        const address = studentAddress.trim() || null;
+        const { kind } = certificate;
+        const value = kind === 'file' ? certificate.value : certificate.value.trim();
+        const suppliedSalt = kind === 'digest' ? null : salt.trim() || null;
+        const error = validate({ studentAddress: address, certificate: { kind, value }, salt: suppliedSalt });
+        if (error) {
+            Alert.alert('Validation Error', error);
             return;
         }
 
+        setStatus('revoking');
         try {
-            setIsLoading(true);
-            const storedWallet = await SecureStore.getItemAsync(STORAGE_KEYS.WALLET);
-            const issuerWallet = storedWallet ? JSON.parse(storedWallet) : null;
             const { revoked } = await revokeCertificate({
-                issuerWallet,
-                receiverWalletAddress: studentWallet.trim() || null,
-                certificate: file ? file.contents : certificate.trim(),
-                salt: salt.trim() || null,
-                kind: file ? 'file' : 'link',
+                issuerWallet: { address: connectedAddress },
+                receiverWalletAddress: address,
+                certificate: value,
+                salt: suppliedSalt,
+                // The service recognizes a digest in the text input it calls 'link'.
+                kind: kind === 'file' ? 'file' : 'link',
             });
+            if (!navigation.isFocused()) return;
+
             Alert.alert(
                 'Certificate Revoked',
                 revoked > 1 ? `The certificate was revoked on ${revoked} identities.` : 'The certificate was revoked.'
             );
             router.back();
         } catch (error) {
-            Alert.alert('Revocation Failed', error.message);
+            if (navigation.isFocused()) Alert.alert('Revocation Failed', error.message);
         } finally {
-            setIsLoading(false);
+            setStatus('idle');
         }
     };
 
@@ -90,7 +135,7 @@ const RevokeCertificateScreen = () => {
             header={
                 <View style={styles.header}>
                     <Appbar.Header style={styles.appbarHeader} statusBarHeight={0}>
-                        <Appbar.BackAction onPress={() => router.back()} />
+                        <Appbar.BackAction disabled={isBusy} onPress={() => router.back()} />
                         <Appbar.Content title="Revoke Certificate" titleStyle={styles.headerTitle} />
                     </Appbar.Header>
                     <View style={styles.headerImageContainer}>
@@ -104,35 +149,45 @@ const RevokeCertificateScreen = () => {
                     <FormField
                         label="Student Wallet Address (optional)"
                         icon="wallet"
-                        value={studentWallet}
-                        onChange={setStudentWallet}
+                        value={studentAddress}
+                        onChange={value => dispatch({ type: 'studentAddressChanged', value })}
+                        disabled={isBusy}
                         autoCapitalize="none"
                         placeholder="0x... (leave empty to search on-chain)"
                     />
                     <FormField
                         label="Certificate"
                         icon="certificate"
-                        value={certificate}
+                        value={certificate.kind === 'file' ? certificate.name : certificate.value}
                         onChange={handleCertificateChange}
+                        disabled={isBusy}
                         autoCapitalize="none"
                         placeholder="Link, or unsalted digest 0x..."
                         outSideIconComponent={
-                            <IconButton icon="file-upload" iconColor="black" size={24} onPress={handlePickFile} />
+                            <IconButton
+                                icon="file-upload"
+                                accessibilityLabel="Upload a certificate file"
+                                iconColor="black"
+                                size={24}
+                                disabled={isBusy}
+                                onPress={handlePickFile}
+                            />
                         }
                     />
                     <FormField
                         label="Salt (optional)"
                         icon="key"
                         value={salt}
-                        onChange={setSalt}
+                        onChange={value => dispatch({ type: 'saltChanged', value })}
+                        disabled={isBusy || certificate.kind === 'digest'}
                         autoCapitalize="none"
                         placeholder="0x... (recomputed from the salt key if empty)"
                     />
                     <Button
                         mode="contained"
                         icon="close-octagon"
-                        loading={isLoading}
-                        disabled={isLoading}
+                        loading={status === 'revoking'}
+                        disabled={isBusy}
                         onPress={handleRevoke}
                         style={styles.button}
                         buttonColor={Colors.error || '#D32F2F'}

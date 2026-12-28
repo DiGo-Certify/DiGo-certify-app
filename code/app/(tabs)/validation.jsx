@@ -1,10 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useReducer } from 'react';
 import { View, Text, StyleSheet, Alert } from 'react-native';
 import { IconButton } from 'react-native-paper';
 import * as DocumentPicker from 'expo-document-picker';
-import * as FileSystem from 'expo-file-system';
+import { File } from 'expo-file-system';
 
-// Components & Constants
 import Images from '@/constants/images';
 import FormField from '@/components/FormField';
 import ActionButton from '@/components/ActionButton';
@@ -13,98 +12,84 @@ import Background from '@/components/Background';
 import HeaderImage from '@/components/HeaderImage';
 import ValidatedModal from '@/components/ValidatedModal';
 
-import * as SecureStore from 'expo-secure-store';
-import { STORAGE_KEYS } from '@/constants/app';
+import { useSession } from '@/contexts/SessionContext';
 import { validateValidationForm } from '@/utils/validation';
 import { saveCertificate, validateCertificate } from '@/services/blockchain';
 
+const initialState = {
+    form: {
+        userAddress: '',
+        certificate: { kind: 'link', value: '' },
+        salt: '',
+    },
+    result: null,
+};
+
+function reduce(state, action) {
+    switch (action.type) {
+        case 'formChanged':
+            return { form: { ...state.form, ...action.fields }, result: null };
+        case 'validationFinished':
+            // An RPC response is only relevant while its submitted form is current.
+            return state.form === action.form ? { ...state, result: action.result } : state;
+        case 'resultDismissed':
+            return state.result === action.result ? { ...state, result: null } : state;
+        default:
+            return state;
+    }
+}
+
 const Validation = () => {
-    const [valid, setValid] = useState(false);
-    const [showModal, setShowModal] = useState(false);
-    const [certificateLink, setCertificateLink] = useState('');
-    const [content, setContent] = useState('');
-    const [salt, setSalt] = useState('');
-    const [ownWallet, setOwnWallet] = useState(null);
-    const [userAddress, setUserAddress] = useState('');
-    const [isAuthenticated, setIsAuthenticated] = useState(false);
-    const [validationResult, setValidationResult] = useState(null);
+    const [{ form, result }, dispatch] = useReducer(reduce, initialState);
+    const { certificateAddress } = useSession();
+    const { userAddress, certificate, salt } = form;
 
-    // Check user auth on mount
-    useEffect(() => {
-        const checkAuth = async () => {
-            const storedWallet = await SecureStore.getItemAsync(STORAGE_KEYS.WALLET);
-            const userWallet = storedWallet ? JSON.parse(storedWallet) : null;
-            setIsAuthenticated(!!(userWallet && userWallet.address));
-            setOwnWallet(userWallet?.address || null);
-        };
-        checkAuth();
-    }, []);
+    const changeForm = fields => dispatch({ type: 'formChanged', fields });
+    const dismissResult = () => dispatch({ type: 'resultDismissed', result });
 
-    // Clear content if link is cleared manually
-    useEffect(() => {
-        if (!certificateLink) {
-            setContent('');
-        }
-    }, [certificateLink]);
-
-    const handleCertificateLinkChange = value => {
-        setCertificateLink(value);
-        if (content) {
-            setContent('');
-        }
-    };
+    // A student keeps their own certificates on the device (only salted digests
+    // are on-chain): offer to save one once it has validated for their wallet.
+    const canSave =
+        result?.isValid && certificateAddress && userAddress.toLowerCase() === certificateAddress.toLowerCase();
 
     const handleValidate = async () => {
+        const validation = validateValidationForm({
+            userAddress,
+            certificateProvided: Boolean(certificate.value),
+            certificateLink: certificate.kind === 'link' ? certificate.value : '',
+        });
+        if (!validation.isValid) {
+            Alert.alert('Error', Object.values(validation.errors).join('\n'));
+            return;
+        }
+
         try {
-            if (!content && !certificateLink) {
-                Alert.alert('Error', 'Please upload a certificate or insert a URL');
-                return;
-            }
-
-            const validation = validateValidationForm({
+            const validationResult = await validateCertificate(
                 userAddress,
-                certificateProvided: !!(content || certificateLink),
-                certificateLink: content ? '' : certificateLink,
-            });
-            if (!validation.isValid) {
-                Alert.alert('Error', Object.values(validation.errors).join('\n'));
-                return;
-            }
-
-            const result = await validateCertificate(
-                userAddress,
-                content || certificateLink,
+                certificate.value,
                 salt.trim() || null,
-                content ? 'file' : 'link'
+                certificate.kind
             );
-            setValid(result.isValid);
-            setValidationResult(result);
-            setShowModal(true);
+            dispatch({ type: 'validationFinished', form, result: validationResult });
         } catch (error) {
             console.error(error);
             Alert.alert('Error', error.message || 'Validation failed');
         }
     };
 
-    // A student keeps their own certificates on the device (only salted digests
-    // are on-chain): offer to save one once it has validated for their wallet.
-    const canSave =
-        !!validationResult?.isValid && !!ownWallet && userAddress.toLowerCase() === ownWallet.toLowerCase();
-
     const handleSave = async () => {
         try {
-            const { reference, salt: certificateSalt, digest, kind } = validationResult.certificate;
-            await saveCertificate(ownWallet, {
+            const { reference, salt: certificateSalt, digest, kind } = result.certificate;
+            const { issuer } = result;
+            await saveCertificate(certificateAddress, {
                 kind,
                 reference,
-                name: kind === 'file' ? certificateLink : reference,
+                name: kind === 'file' ? certificate.name : reference,
                 salt: certificateSalt,
                 digest,
-                issuer: validationResult.issuer?.institutionID
-                    ? `Institution #${validationResult.issuer.institutionID}`
-                    : validationResult.issuer?.address,
+                issuer: issuer?.institutionID ? `Institution #${issuer.institutionID}` : issuer?.address,
             });
-            setShowModal(false);
+            dismissResult();
             Alert.alert('Saved', 'The certificate was added to My Certificates on this device.');
         } catch (error) {
             Alert.alert('Error', error.message || 'Could not save the certificate');
@@ -113,32 +98,19 @@ const Validation = () => {
 
     const handleDocumentPicker = async () => {
         try {
-            const result = await DocumentPicker.getDocumentAsync({
+            const selection = await DocumentPicker.getDocumentAsync({
                 type: '*/*',
                 copyToCacheDirectory: true,
             });
 
-            if (result.canceled) return;
+            if (selection.canceled) return;
 
-            const { uri, name } = result.assets[0];
-            const fileContents = await FileSystem.readAsStringAsync(uri, {
-                encoding: FileSystem.EncodingType.Base64,
-            });
-
-            setContent(fileContents);
-            setCertificateLink(name);
-        } catch (err) {
-            console.log('Picker Error:', err);
-        }
-    };
-
-    const handleImportOwnWallet = async () => {
-        const storedWallet = await SecureStore.getItemAsync(STORAGE_KEYS.WALLET);
-        const userWallet = storedWallet ? JSON.parse(storedWallet) : null;
-        if (userWallet?.address) {
-            setUserAddress(userWallet.address);
-        } else {
-            Alert.alert('No Wallet', 'Could not find a connected wallet on this device.');
+            const { uri, name } = selection.assets[0];
+            const fileContents = await new File(uri).base64();
+            changeForm({ certificate: { kind: 'file', name, value: fileContents } });
+        } catch (error) {
+            console.error('Could not read the selected file:', error);
+            Alert.alert('Error', 'Could not read the selected file.');
         }
     };
 
@@ -159,14 +131,15 @@ const Validation = () => {
                                 label="Insert Student Address"
                                 icon="account"
                                 value={userAddress}
-                                onChange={setUserAddress}
+                                onChange={address => changeForm({ userAddress: address })}
                                 outSideIconComponent={
                                     <IconButton
-                                        icon={isAuthenticated ? 'account-plus' : 'account-off'}
+                                        icon={certificateAddress ? 'account-plus' : 'account-off'}
                                         iconColor="black"
                                         size={24}
-                                        onPress={handleImportOwnWallet}
-                                        disabled={!isAuthenticated}
+                                        accessibilityLabel="Use my wallet address"
+                                        onPress={() => changeForm({ userAddress: certificateAddress })}
+                                        disabled={!certificateAddress}
                                     />
                                 }
                             />
@@ -174,13 +147,14 @@ const Validation = () => {
                             <FormField
                                 label="Insert Certificate Link"
                                 icon="certificate"
-                                value={certificateLink}
-                                onChange={handleCertificateLinkChange}
+                                value={certificate.kind === 'file' ? certificate.name : certificate.value}
+                                onChange={value => changeForm({ certificate: { kind: 'link', value } })}
                                 outSideIconComponent={
                                     <IconButton
                                         icon="file-upload"
                                         iconColor="black"
                                         size={24}
+                                        accessibilityLabel="Upload a certificate file"
                                         onPress={handleDocumentPicker}
                                     />
                                 }
@@ -189,7 +163,7 @@ const Validation = () => {
                                 label="Certificate Salt"
                                 icon="key"
                                 value={salt}
-                                onChange={setSalt}
+                                onChange={value => changeForm({ salt: value })}
                                 placeholder="0x... (not needed if the link carries it)"
                             />
                         </View>
@@ -207,13 +181,9 @@ const Validation = () => {
                 }
             />
 
-            <ValidatedModal
-                visible={showModal}
-                onDismiss={() => setShowModal(false)}
-                valid={valid}
-                result={validationResult}
-                onSave={canSave ? handleSave : null}
-            />
+            {result && (
+                <ValidatedModal result={result} onDismiss={dismissResult} onSave={canSave ? handleSave : null} />
+            )}
         </>
     );
 };
@@ -224,7 +194,7 @@ const styles = StyleSheet.create({
     header: {
         flex: 1,
         justifyContent: 'center',
-        alignItems: 'center', 
+        alignItems: 'center',
     },
     title: {
         fontSize: 30,

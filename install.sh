@@ -131,9 +131,9 @@ Local demo accounts:
     3117 -> 0xdD2FD4581271e230360230F9337D5c0430Bf44C0
     3111 -> 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC
 
-  Suggested student wallet:
+  Suggested student wallet (Hardhat account #3):
     0x90F79bf6EB2c4f870365E785982E1f101E93b906
-    private key: 0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d010b86aef14
+    private key: 0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6
 EOF
 }
 
